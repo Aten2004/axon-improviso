@@ -60,13 +60,13 @@ interface Song {
 }
 
 const STEM_META: { key: keyof SeparatedTracks; label: string; desc: string; color: string }[] = [
-  { key: '1_original', label: '1. ต้นฉบับรวม (Full Mix)', desc: 'เสียงรวมทั้งหมดของเพลง', color: 'text-slate-200' },
-  { key: '2_harmonic', label: '2. คอร์ด / ทำนอง (Harmonic)', desc: 'กีตาร์ คีย์บอร์ด เบส เสียงประสาน', color: 'text-emerald-400' },
-  { key: '3_percussive', label: '3. กลอง / จังหวะรวม (Percussive)', desc: 'เสียงเครื่องกระทบและกลองชุดทั้งหมด', color: 'text-amber-400' },
-  { key: '4_kick_low', label: '4. กระเดื่อง / ย่านต่ำ (<150Hz)', desc: 'เฉพาะเสียงกระเดื่องและเบสต่ำ', color: 'text-orange-400' },
-  { key: '5_hihat_high', label: '5. ไฮแฮท / ฉาบ (>3kHz)', desc: 'เฉพาะเสียงฉาบและไฮแฮทย่านสูง', color: 'text-cyan-400' },
-  { key: '6_vocal_center', label: '6. เสียงร้อง / กลาง (Vocal Mid)', desc: 'สัญญาณเสียงตรงกลาง (Mid Channel)', color: 'text-rose-400' },
-  { key: '7_backing_side', label: '7. ดนตรีด้านข้าง (Backing Side)', desc: 'สัญญาณซ้าย-ขวา (Side Channel)', color: 'text-purple-400' },
+  { key: '1_original', label: '1. ต้นฉบับรวม', desc: 'เสียงรวมทั้งหมดของเพลง', color: 'text-slate-200' },
+  { key: '2_harmonic', label: '2. คอร์ดและทำนอง', desc: 'กีตาร์ คีย์บอร์ด เบส เสียงประสาน', color: 'text-emerald-400' },
+  { key: '3_percussive', label: '3. กลองและจังหวะรวม', desc: 'เสียงเครื่องกระทบและกลองชุดทั้งหมด', color: 'text-amber-400' },
+  { key: '4_kick_low', label: '4. กระเดื่องและย่านความถี่ต่ำ', desc: 'เฉพาะเสียงกระเดื่องและเบสต่ำ (ต่ำกว่า 150 เฮิรตซ์)', color: 'text-orange-400' },
+  { key: '5_hihat_high', label: '5. ไฮแฮทและฉาบย่านสูง', desc: 'เฉพาะเสียงฉาบและไฮแฮทย่านสูง (สูงกว่า 3 กิโลเฮิรตซ์)', color: 'text-cyan-400' },
+  { key: '6_vocal_center', label: '6. เสียงร้องและย่านกลาง', desc: 'สัญญาณเสียงตรงกลาง', color: 'text-rose-400' },
+  { key: '7_backing_side', label: '7. ดนตรีประกอบด้านข้าง', desc: 'สัญญาณเสียงซ้ายและขวา', color: 'text-purple-400' },
 ];
 
 const formatSecToMMSS = (sec: number) => {
@@ -74,6 +74,11 @@ const formatSecToMMSS = (sec: number) => {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+};
+
+const formatKeyThai = (rawKey: string) => {
+  const norm = normalizeKeyId(rawKey);
+  return norm.replace(' Major', ' เมเจอร์').replace(' Minor', ' ไมเนอร์');
 };
 
 export default function SongsPage() {
@@ -87,7 +92,7 @@ export default function SongsPage() {
   const [submitting, setSubmitting] = useState(false);
   const [uploadStatusText, setUploadStatusText] = useState('');
 
-  // ฟอร์มเพิ่มเพลงใหม่ (BPM เป็นช่องว่างตอนกรอกครั้งแรก)
+  // ฟอร์มเพิ่มเพลงใหม่
   const [newTitle, setNewTitle] = useState('');
   const [newArtist, setNewArtist] = useState('');
   const [newBpm, setNewBpm] = useState<string>('');
@@ -104,18 +109,18 @@ export default function SongsPage() {
   const [editKey, setEditKey] = useState('C Major');
   const [updating, setUpdating] = useState(false);
 
-  // สถานะการลบเพลง (Custom Confirm Modal)
+  // สถานะการลบเพลง
   const [deletingSong, setDeletingSong] = useState<Song | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  // สถานะแจ้งเตือนในระบบ (Custom Toast Alert)
+  // สถานะแจ้งเตือนในระบบ
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
 
   // พรีวิวเสียงต้นฉบับแบบเร็ว
   const [playingSongId, setPlayingSongId] = useState<string | null>(null);
   const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
-  // หน้าต่างเครื่องเล่นแยก 7 แทร็ก (Stem Mixer Modal)
+  // หน้าต่างเครื่องเล่นแยก 7 แทร็ก
   const [stemModalSong, setStemModalSong] = useState<Song | null>(null);
   const [stemPlaying, setStemPlaying] = useState(false);
   const [stemCurrentTime, setStemCurrentTime] = useState(0);
@@ -123,7 +128,7 @@ export default function SongsPage() {
   const [activeStems, setActiveStems] = useState<Record<string, boolean>>({ '1_original': true });
   const stemAudioRefs = useRef<Record<string, HTMLAudioElement | null>>({});
 
-  // Metronome Sound Preview
+  // ตัวอย่างเสียงเครื่องให้จังหวะ
   const [isPlayingBpmPreview, setIsPlayingBpmPreview] = useState(false);
   const bpmPreviewTimersRef = useRef<NodeJS.Timeout[]>([]);
 
@@ -195,7 +200,7 @@ export default function SongsPage() {
     }
   }, [bandId, roleLoading]);
 
-  // อัปเดตอัตโนมัติระหว่างรอ Python แยกเสียง 7 แทร็ก
+  // อัปเดตอัตโนมัติระหว่างรอระบบแยกเสียง 7 แทร็ก
   useEffect(() => {
     const hasPending = songs.some((s) => s.reference_status === 'pending_separation');
     let timer: NodeJS.Timeout;
@@ -222,7 +227,7 @@ export default function SongsPage() {
         )
       );
       triggerSongSeparation(songId);
-      showToast('ส่งคำสั่งแยกเสียง 7 แทร็ก (HPSS + Mid-Side) เรียบร้อยแล้ว', 'success');
+      showToast('ส่งคำสั่งแยกเสียง 7 แทร็กเรียบร้อยแล้ว', 'success');
     } catch (err: any) {
       showToast(`ไม่สามารถส่งคำสั่งแยกเสียงได้: ${err.message}`, 'error');
     }
@@ -313,7 +318,7 @@ export default function SongsPage() {
 
     const parsedBpm = parseInt(newBpm, 10);
     if (isNaN(parsedBpm) || parsedBpm < 1) {
-      showToast('กรุณากรอกค่า BPM เป้าหมายให้ถูกต้อง', 'error');
+      showToast('กรุณากรอกค่าความเร็วเพลงเป้าหมายให้ถูกต้อง', 'error');
       return;
     }
 
@@ -349,7 +354,7 @@ export default function SongsPage() {
 
       if (audioFile) {
         if (audioFile.size > 50 * 1024 * 1024) {
-          throw new Error('ขนาดไฟล์เกิน 50 MB กรุณาตัดไฟล์ให้สั้นลง');
+          throw new Error('ขนาดไฟล์เกิน 50 เมกะไบต์ กรุณาตัดไฟล์ให้สั้นลง');
         }
 
         setUploadStatusText('กำลังอัปโหลดเพลงต้นฉบับเข้าคลังอ้างอิง...');
@@ -363,7 +368,7 @@ export default function SongsPage() {
             upsert: true,
           });
 
-        if (uploadError) throw new Error(`[Storage Error] ${uploadError.message}`);
+        if (uploadError) throw new Error(`[ข้อผิดพลาดพื้นที่จัดเก็บ] ${uploadError.message}`);
 
         const {
           data: { publicUrl },
@@ -378,7 +383,6 @@ export default function SongsPage() {
       const normalizedKey = normalizeKeyId(newKey);
       const keyRootOnly = normalizedKey.split(' ')[0];
 
-      // อัปโหลดเพลงต้นฉบับแล้วสั่งแยกเสียงทันที (pending_separation)
       const { data: insertedSong, error: insertError } = await supabase
         .from('songs')
         .insert({
@@ -397,7 +401,7 @@ export default function SongsPage() {
         .select('id')
         .single();
 
-      if (insertError) throw new Error(`[Database Error] ${insertError.message}`);
+      if (insertError) throw new Error(`[ข้อผิดพลาดฐานข้อมูล] ${insertError.message}`);
 
       if (uploadedAudioUrl && insertedSong?.id) {
         triggerSongSeparation(insertedSong.id);
@@ -440,7 +444,7 @@ export default function SongsPage() {
 
     const parsedBpm = parseInt(editBpm, 10);
     if (isNaN(parsedBpm) || parsedBpm < 1) {
-      showToast('กรุณากรอกค่า BPM ให้ถูกต้อง', 'error');
+      showToast('กรุณากรอกค่าความเร็วเพลงให้ถูกต้อง', 'error');
       return;
     }
 
@@ -504,7 +508,7 @@ export default function SongsPage() {
     }
   };
 
-  // --- ควบคุมหน้าต่างฟังแยก 7 แทร็ก (7-Stem Mixer) ---
+  // --- ควบคุมหน้าต่างฟังแยก 7 แทร็ก ---
   const openStemModal = (song: Song) => {
     if (previewAudioRef.current) {
       previewAudioRef.current.pause();
@@ -529,7 +533,6 @@ export default function SongsPage() {
     setStemModalSong(null);
   };
 
-  // ซิงก์สถานะ Mute ของแต่ละแทร็กตาม activeStems
   useEffect(() => {
     if (!stemModalSong) return;
     Object.entries(stemAudioRefs.current).forEach(([key, audioEl]) => {
@@ -576,7 +579,7 @@ export default function SongsPage() {
     setActiveStems({ [stemKey]: true });
   };
 
-  // ดำเนินการลบเพลง + ลบไฟล์จาก Storage + แจ้งเตือนสมาชิกในวง
+  // ดำเนินการลบเพลง + ลบไฟล์จากพื้นที่จัดเก็บ + แจ้งเตือนสมาชิกในวง
   const handleConfirmDelete = async () => {
     if (!deletingSong) return;
     setIsDeleting(true);
@@ -586,7 +589,6 @@ export default function SongsPage() {
         data: { user },
       } = await supabase.auth.getUser();
 
-      // 1. ลบไฟล์เพลงต้นฉบับออกจาก Storage
       if (deletingSong.reference_audio_url) {
         try {
           const urlParts = deletingSong.reference_audio_url.split('/song-references/');
@@ -599,7 +601,6 @@ export default function SongsPage() {
         }
       }
 
-      // 2. ลบโฟลเดอร์แทร็กแยกเสียง 7 แทร็ก
       try {
         let safeTitle = (deletingSong.title || 'song')
           .replace(/[^a-zA-Z0-9_\-]/g, '_')
@@ -621,11 +622,9 @@ export default function SongsPage() {
         console.warn('ลบโฟลเดอร์แทร็กแยกไม่สำเร็จ:', sepErr);
       }
 
-      // 3. ลบแถวข้อมูลออกจากตาราง songs
       const { error } = await supabase.from('songs').delete().eq('id', deletingSong.id);
       if (error) throw error;
 
-      // 4. ส่งแจ้งเตือนสมาชิกในวงว่าผู้จัดการลบเพลงนี้ออกแล้ว
       if (isManager && bandId && user) {
         const { data: bmRows } = await supabase
           .from('band_members')
@@ -694,7 +693,7 @@ export default function SongsPage() {
         className="hidden"
       />
 
-      {/* Custom Toast Notification */}
+      {/* แจ้งเตือนมุมขวาบน */}
       {toast && (
         <div
           className="fixed top-5 right-5 z-50 flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold"
@@ -720,7 +719,7 @@ export default function SongsPage() {
       )}
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
-        {/* Header Bar */}
+        {/* แถบหัวข้อ */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80">
           <div>
             <div className="flex items-center space-x-2">
@@ -728,7 +727,7 @@ export default function SongsPage() {
               {isManager ? (
                 <span className="text-[10px] bg-rose-950 border border-rose-800 text-rose-300 px-2 py-0.5 rounded-md font-semibold flex items-center gap-1">
                   <Crown className="w-3 h-3 text-rose-400" />
-                  <span>Manager Repertoire Control</span>
+                  <span>จัดการคลังเพลงของวง</span>
                 </span>
               ) : (
                 <span className="text-xs text-slate-400 font-mono">
@@ -738,7 +737,7 @@ export default function SongsPage() {
             </div>
             <p className="text-xs text-slate-400 mt-0.5">
               {isManager
-                ? 'ผู้จัดการวง: กำหนดเพลงต้นฉบับ คีย์ BPM และอัปโหลดไฟล์เสียง ระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ'
+                ? 'ผู้จัดการวง: กำหนดเพลงต้นฉบับ คีย์เพลง ความเร็วเพลง และอัปโหลดไฟล์เสียง ระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ'
                 : 'สมาชิก: กดฟังแยกเครื่องดนตรี หรือเลือกเพลงเพื่อเข้าห้องซ้อมและเปรียบเทียบจังหวะ'}
             </p>
           </div>
@@ -779,7 +778,7 @@ export default function SongsPage() {
         {loading ? (
           <div className="p-12 text-center flex flex-col items-center justify-center">
             <Loader2 className={`w-7 h-7 ${roleTheme.spinner} animate-spin mb-3`} />
-            <p className="text-xs text-slate-400 font-mono">กำลังดึงข้อมูลคลังเพลง...</p>
+            <p className="text-xs text-slate-400">กำลังดึงข้อมูลคลังเพลง...</p>
           </div>
         ) : filteredSongs.length === 0 ? (
           <div className="mt-8 p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
@@ -787,7 +786,7 @@ export default function SongsPage() {
             <h3 className="text-sm font-semibold text-slate-300">ยังไม่มีเพลงในคลัง</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-sm">
               {isManager
-                ? 'กดปุ่ม "เพิ่มเพลงต้นฉบับเข้าคลัง" เพื่ออัปโหลดไฟล์เสียงอ้างอิงและระบุค่า BPM'
+                ? 'กดปุ่ม "เพิ่มเพลงต้นฉบับเข้าคลัง" เพื่ออัปโหลดไฟล์เสียงอ้างอิงและระบุความเร็วเพลง'
                 : 'ผู้จัดการวงยังไม่ได้เพิ่มเพลงลงในคลังเพลง'}
             </p>
           </div>
@@ -845,7 +844,7 @@ export default function SongsPage() {
                             <button
                               onClick={() => openEditModal(song)}
                               className="text-slate-500 hover:text-amber-400 p-1.5 rounded-lg hover:bg-slate-800 transition"
-                              title="แก้ไขข้อมูลเพลง (คีย์, BPM, ชื่อเพลง)"
+                              title="แก้ไขข้อมูลเพลง (คีย์, ความเร็วเพลง, ชื่อเพลง)"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
@@ -863,13 +862,15 @@ export default function SongsPage() {
 
                     <div className="grid grid-cols-3 gap-2 mt-3.5 pt-3 border-t border-slate-800/80 text-center">
                       <div className="bg-slate-900/90 rounded-lg p-1.5">
-                        <span className="text-[10px] text-slate-400 block">BPM เป้าหมาย</span>
-                        <span className="text-xs font-bold text-white font-mono">{song.bpm}</span>
+                        <span className="text-[10px] text-slate-400 block">ความเร็วเป้าหมาย</span>
+                        <span className="text-xs font-bold text-white font-mono">
+                          {song.bpm} <span className="text-[9px] font-sans text-slate-400">จังหวะ/นาที</span>
+                        </span>
                       </div>
                       <div className="bg-slate-900/90 rounded-lg p-1.5">
                         <span className="text-[10px] text-slate-400 block">คีย์เพลง</span>
-                        <span className="text-xs font-bold text-emerald-400 font-mono">
-                          {normalizeKeyId(song.key_signature)}
+                        <span className="text-xs font-bold text-emerald-400">
+                          {formatKeyThai(song.key_signature)}
                         </span>
                       </div>
                       <div className="bg-slate-900/90 rounded-lg p-1.5">
@@ -909,7 +910,7 @@ export default function SongsPage() {
                               type="button"
                               onClick={() => handleTriggerSeparation(song.id)}
                               className={`px-2 py-0.5 rounded font-medium flex items-center gap-1 transition ${roleTheme.hpssBtn}`}
-                              title="สั่งแยกเสียง 7 แทร็ก (HPSS + Mid-Side)"
+                              title="สั่งแยกเสียง 7 แทร็ก"
                             >
                               <Sparkles className={`w-2.5 h-2.5 ${roleTheme.accentText}`} />
                               <span>แยกเสียง 7 แทร็ก</span>
@@ -952,7 +953,7 @@ export default function SongsPage() {
         )}
       </main>
 
-      {/* Modal เครื่องเล่นแยก 7 แทร็ก (7-Track Stem Mixer) */}
+      {/* หน้าต่างเครื่องเล่นแยก 7 แทร็ก */}
       {stemModalSong && modalTracks && (
         <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-lg bg-[#0f1422] border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto space-y-4">
@@ -963,7 +964,7 @@ export default function SongsPage() {
                   <h3 className="text-base font-bold text-white">{stemModalSong.title}</h3>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  ฟังแยกเครื่องดนตรี / ย่านเสียง 7 แทร็ก (กดปุ่ม Solo เพื่อฟังเฉพาะแทร็กนั้น หรือเปิดผสมหลายแทร็กได้)
+                  ฟังแยกเครื่องดนตรีและย่านเสียง 7 แทร็ก (กดปุ่ม ฟังเดี่ยว เพื่อฟังเฉพาะแทร็กนั้น หรือเปิดผสมหลายแทร็กได้)
                 </p>
               </div>
               <button
@@ -974,7 +975,7 @@ export default function SongsPage() {
               </button>
             </div>
 
-            {/* แถบควบคุม Play/Pause + Timeline */}
+            {/* แถบควบคุมเล่น/หยุด และแถบเลื่อนเวลา */}
             <div className="bg-[#080d1a] border border-slate-800 rounded-2xl p-3.5 space-y-2.5">
               <div className="flex items-center space-x-3">
                 <button
@@ -1022,7 +1023,6 @@ export default function SongsPage() {
                         : 'bg-slate-900/70 border-slate-800/80 opacity-70'
                     }`}
                   >
-                    {/* ซ่อน audio element สำหรับซิงก์เล่นพร้อมกัน */}
                     <audio
                       ref={(el) => {
                         stemAudioRefs.current[stem.key] = el;
@@ -1061,7 +1061,7 @@ export default function SongsPage() {
                         className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-purple-600 text-[10px] font-bold text-slate-200 hover:text-white transition"
                         title="ฟังเฉพาะแทร็กนี้แทร็กเดียว"
                       >
-                        Solo
+                        ฟังเดี่ยว
                       </button>
                       <button
                         type="button"
@@ -1088,7 +1088,7 @@ export default function SongsPage() {
         </div>
       )}
 
-      {/* Modal ยืนยันการลบเพลง */}
+      {/* หน้าต่างยืนยันการลบเพลง */}
       {deletingSong && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#0f1422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">
@@ -1104,7 +1104,7 @@ export default function SongsPage() {
                 และไฟล์เสียงทั้งหมดออกจากคลังใช่หรือไม่?
               </p>
               <p className="text-[11px] text-slate-500">
-                ระบบจะแจ้งเตือนสมาชิกในวงและลบไฟล์เสียงออกจาก Storage ทันที
+                ระบบจะแจ้งเตือนสมาชิกในวงและลบไฟล์เสียงออกจากพื้นที่จัดเก็บทันที
               </p>
             </div>
 
@@ -1140,7 +1140,7 @@ export default function SongsPage() {
         </div>
       )}
 
-      {/* Modal เพิ่มเพลงต้นฉบับเข้าคลัง */}
+      {/* หน้าต่างเพิ่มเพลงต้นฉบับเข้าคลัง */}
       {isAddModalOpen && isManager && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#0f1422] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
@@ -1164,7 +1164,7 @@ export default function SongsPage() {
             <form onSubmit={handleAddSong} className="space-y-3.5">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-slate-400">ชื่อเพลง (Title)</label>
+                  <label className="text-xs text-slate-400">ชื่อเพลง</label>
                   <span className="text-[10px] text-slate-500">เว้นว่างเพื่อรันชื่ออัตโนมัติ</span>
                 </div>
                 <input
@@ -1177,20 +1177,20 @@ export default function SongsPage() {
               </div>
 
               <div>
-                <label className="text-xs text-slate-400 block mb-1">ศิลปิน (Artist)</label>
+                <label className="text-xs text-slate-400 block mb-1">ศิลปิน</label>
                 <input
                   type="text"
                   value={newArtist}
                   onChange={(e) => setNewArtist(e.target.value)}
-                  placeholder="เช่น Bodyslam"
+                  placeholder="เช่น วงบอดี้สแลม"
                   className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs sm:text-sm text-white focus:outline-none focus:border-rose-500"
                 />
               </div>
 
-              {/* BPM เป้าหมาย (เริ่มต้นเป็นช่องว่าง) */}
+              {/* ความเร็วเพลงเป้าหมาย */}
               <div className="bg-[#131826] border border-slate-800 rounded-xl p-3">
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs text-slate-300 font-medium">BPM เป้าหมาย *</label>
+                  <label className="text-xs text-slate-300 font-medium">ความเร็วเพลงเป้าหมาย *</label>
                   <button
                     type="button"
                     onClick={() => playBpmPreview(parseInt(newBpm, 10) || 120)}
@@ -1213,17 +1213,17 @@ export default function SongsPage() {
                     required
                     value={newBpm}
                     onChange={(e) => setNewBpm(e.target.value)}
-                    placeholder="กรอก BPM เช่น 120"
+                    placeholder="กรอกความเร็วเพลง เช่น 120"
                     className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-rose-500"
                   />
-                  <span className="text-xs text-slate-400 font-mono">BPM</span>
+                  <span className="text-xs text-slate-400 shrink-0">จังหวะ/นาที</span>
                 </div>
               </div>
 
-              {/* เลือกคีย์เพลงแบบใหม่ ครบ 24 คีย์ Major/Minor พร้อมคอร์ด */}
+              {/* ตัวเลือกคีย์เพลงแบบ Drop-up ครบ 24 คีย์ */}
               <div className="bg-[#131826] border border-slate-800 rounded-xl p-3">
                 <KeySelector
-                  label="คีย์เพลง (Key Reference)"
+                  label="คีย์เพลงอ้างอิง"
                   value={newKey}
                   onChange={(k) => setNewKey(k)}
                 />
@@ -1232,7 +1232,7 @@ export default function SongsPage() {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs text-slate-300 font-medium">
-                    ไฟล์เสียงต้นฉบับ (.mp3 / .wav / .m4a)
+                    ไฟล์เสียงต้นฉบับ (รองรับไฟล์ .mp3, .wav, .m4a)
                   </label>
                   {newDuration !== '00:00' && (
                     <span className="text-[10px] text-emerald-400 font-mono bg-emerald-950/80 px-2 py-0.5 rounded border border-emerald-800">
@@ -1254,7 +1254,7 @@ export default function SongsPage() {
                       {audioFile ? audioFile.name : 'คลิกเพื่อเลือกไฟล์เพลงต้นฉบับ'}
                     </span>
                     <span className="text-[10px] text-slate-500 block mt-0.5">
-                      อัปโหลดแล้วระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ (ไม่เกิน 50 MB)
+                      อัปโหลดแล้วระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ (ขนาดไม่เกิน 50 เมกะไบต์)
                     </span>
                   </label>
                 </div>
@@ -1279,14 +1279,14 @@ export default function SongsPage() {
         </div>
       )}
 
-      {/* Modal แก้ไขข้อมูลเพลงเดิม */}
+      {/* หน้าต่างแก้ไขข้อมูลเพลงเดิม */}
       {isEditModalOpen && isManager && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#0f1422] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center mb-4 pb-2 border-b border-slate-800">
               <h3 className="text-base font-bold text-white flex items-center gap-1.5">
                 <Pencil className="w-4 h-4 text-amber-400" />
-                <span>แก้ไขข้อมูลเพลง (Repertoire Control)</span>
+                <span>แก้ไขข้อมูลเพลง</span>
               </h3>
               <button
                 onClick={() => {
@@ -1303,7 +1303,7 @@ export default function SongsPage() {
 
             <form onSubmit={handleUpdateSong} className="space-y-3.5">
               <div>
-                <label className="text-xs text-slate-400 block mb-1">ชื่อเพลง (Title) *</label>
+                <label className="text-xs text-slate-400 block mb-1">ชื่อเพลง *</label>
                 <input
                   type="text"
                   required
@@ -1314,7 +1314,7 @@ export default function SongsPage() {
               </div>
 
               <div>
-                <label className="text-xs text-slate-400 block mb-1">ศิลปิน (Artist)</label>
+                <label className="text-xs text-slate-400 block mb-1">ศิลปิน</label>
                 <input
                   type="text"
                   value={editArtist}
@@ -1325,7 +1325,7 @@ export default function SongsPage() {
 
               <div className="bg-[#131826] border border-slate-800 rounded-xl p-3">
                 <div className="flex items-center justify-between mb-1.5">
-                  <label className="text-xs text-slate-300 font-medium">BPM เป้าหมาย *</label>
+                  <label className="text-xs text-slate-300 font-medium">ความเร็วเพลงเป้าหมาย *</label>
                   <button
                     type="button"
                     onClick={() => playBpmPreview(parseInt(editBpm, 10) || 120)}
@@ -1350,13 +1350,13 @@ export default function SongsPage() {
                     onChange={(e) => setEditBpm(e.target.value)}
                     className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3 py-2 text-xs sm:text-sm text-white font-mono focus:outline-none focus:border-amber-500"
                   />
-                  <span className="text-xs text-slate-400 font-mono">BPM</span>
+                  <span className="text-xs text-slate-400 shrink-0">จังหวะ/นาที</span>
                 </div>
               </div>
 
               <div className="bg-[#131826] border border-slate-800 rounded-xl p-3">
                 <KeySelector
-                  label="คีย์เพลง (Key Reference)"
+                  label="คีย์เพลงอ้างอิง"
                   value={editKey}
                   onChange={(k) => setEditKey(k)}
                 />

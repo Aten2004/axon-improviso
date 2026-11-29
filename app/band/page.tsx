@@ -25,6 +25,8 @@ import {
   Trash2,
   ArrowLeftRight,
   FileText,
+  UserCheck,
+  ShieldOff,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -47,9 +49,30 @@ interface UserBandItem {
   role: 'manager' | 'member';
 }
 
+const normalizeInstrumentLabel = (instrument?: string | null) => {
+  const cleanInst = (instrument || '').trim();
+  if (!cleanInst) return '';
+  if (
+    cleanInst.includes('กีตาร์โซโล่') ||
+    cleanInst.includes('กีตาร์คอร์ด') ||
+    cleanInst === 'Lead Guitar' ||
+    cleanInst === 'Rhythm Guitar'
+  ) {
+    return 'กีตาร์ (Guitar)';
+  }
+  if (
+    cleanInst.includes('ร้องนำ') ||
+    cleanInst === 'Lead Vocal' ||
+    cleanInst === 'ร้องนำ (Lead Vocal)'
+  ) {
+    return 'นักร้อง (Vocal)';
+  }
+  return cleanInst;
+};
+
 const formatRoleAndInstrument = (role: string, instrument?: string | null) => {
   const isMgr = role === 'Band Manager' || role === 'manager';
-  const cleanInst = (instrument || '').trim();
+  const cleanInst = normalizeInstrumentLabel(instrument);
   const hasRealInstrument =
     cleanInst !== '' &&
     cleanInst !== 'Band Manager' &&
@@ -79,7 +102,7 @@ export default function BandOverviewPage() {
   const [latestAnnouncement, setLatestAnnouncement] = useState('ยังไม่มีประกาศจากวงในขณะนี้');
   const [isSent, setIsSent] = useState(false);
 
-  // ระบบเข้าร่วมวง (Join Band)
+  // ระบบเข้าร่วมวง
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [joinLoading, setJoinLoading] = useState(false);
   const [joinError, setJoinError] = useState('');
@@ -100,10 +123,25 @@ export default function BandOverviewPage() {
   const [kickTarget, setKickTarget] = useState<BandMember | null>(null);
   const [kickingMember, setKickingMember] = useState(false);
 
+  // ระบบแต่งตั้งผู้จัดการวง (ผู้จัดการร่วม / โอนสิทธิ์)
+  const [promoteTarget, setPromoteTarget] = useState<BandMember | null>(null);
+  const [promoteMode, setPromoteMode] = useState<'co' | 'transfer'>('co');
+  const [sendingInvite, setSendingInvite] = useState(false);
+  const [inviteStatusMessage, setInviteStatusMessage] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+
+  // ระบบยกเลิกการเป็นผู้จัดการวง (เมื่อมีผู้จัดการมากกว่า 1 คน)
+  const [demoteTarget, setDemoteTarget] = useState<BandMember | null>(null);
+  const [demotingManager, setDemotingManager] = useState(false);
+
   // ระบบยุบวงสำหรับผู้จัดการ
   const [isDisbandModalOpen, setIsDisbandModalOpen] = useState(false);
   const [disbandConfirmText, setDisbandConfirmText] = useState('');
   const [disbandingBand, setDisbandingBand] = useState(false);
+
+  const managersCount = members.filter((m) => m.role === 'Band Manager').length;
 
   const roleTheme = isManager
     ? {
@@ -150,10 +188,11 @@ export default function BandOverviewPage() {
 
       if (myProfile) {
         setCurrentUserName(myProfile.full_name || 'สมาชิก');
-        setCurrentUserInstrument(myProfile.instrument || 'อื่น ๆ (Extra)');
+        setCurrentUserInstrument(
+          normalizeInstrumentLabel(myProfile.instrument) || 'อื่น ๆ (Extra)'
+        );
       }
 
-      // ดึงรายการวงทั้งหมดจาก band_members
       const { data: memberships } = await supabase
         .from('band_members')
         .select('band_id, role')
@@ -164,7 +203,6 @@ export default function BandOverviewPage() {
         roleMap.set(m.band_id, m.role === 'manager' ? 'manager' : 'member');
       });
 
-      // Fallback/Sync: หากบัญชีเดิมมี band_id ใน profiles แต่ยังไม่มีแถวใน band_members ให้เพิ่มให้อัตโนมัติ
       const effectiveBandId = bandId || myProfile?.band_id;
       if (effectiveBandId && !roleMap.has(effectiveBandId)) {
         const inferredRole: 'manager' | 'member' =
@@ -175,7 +213,7 @@ export default function BandOverviewPage() {
             band_id: effectiveBandId,
             user_id: user.id,
             role: inferredRole,
-            instrument: myProfile?.instrument || 'อื่น ๆ (Extra)',
+            instrument: normalizeInstrumentLabel(myProfile?.instrument) || 'อื่น ๆ (Extra)',
           },
           { onConflict: 'band_id,user_id' }
         );
@@ -208,13 +246,11 @@ export default function BandOverviewPage() {
   const fetchBandData = useCallback(async () => {
     if (!bandId) return;
     try {
-      // 1. ดึงสมาชิกจาก band_members ก่อน เพื่อรองรับสมาชิกที่อยู่หลายวง (แม้ active_band_id จะอยู่วงอื่น)
       const { data: bmRows } = await supabase
         .from('band_members')
         .select('user_id, role, instrument, joined_at')
         .eq('band_id', bandId);
 
-      // 2. ดึงสมาชิกที่ผูกกับ profiles.band_id เดิมด้วย เพื่อไม่ให้สมาชิกเก่าหายไป
       const { data: legacyProfiles } = await supabase
         .from('profiles')
         .select('id, full_name, role, instrument, bio, status, created_at, avatar_url')
@@ -246,7 +282,7 @@ export default function BandOverviewPage() {
               ? 'Band Manager'
               : 'Band Member'
             : p.role;
-          const instInThisBand =
+          const rawInst =
             (p.instrument && p.instrument !== 'Band Manager' ? p.instrument : null) ||
             bm?.instrument ||
             p.instrument ||
@@ -256,7 +292,7 @@ export default function BandOverviewPage() {
             id: p.id,
             full_name: p.full_name || 'ไม่ระบุชื่อ',
             role: roleInThisBand,
-            instrument: instInThisBand,
+            instrument: normalizeInstrumentLabel(rawInst),
             bio: p.bio || '',
             status: p.status,
             avatar_url: p.avatar_url,
@@ -264,7 +300,6 @@ export default function BandOverviewPage() {
           };
         });
 
-        // เรียงให้ Band Manager อยู่ด้านบนสุด
         combinedMembers.sort((a, b) => {
           if (a.role === 'Band Manager' && b.role !== 'Band Manager') return -1;
           if (a.role !== 'Band Manager' && b.role === 'Band Manager') return 1;
@@ -334,7 +369,6 @@ export default function BandOverviewPage() {
     setTimeout(() => setCopied(false), 2000);
   };
 
-  // สลับวงดนตรีที่กำลังใช้งานอยู่
   const handleSwitchBand = async (target: UserBandItem) => {
     if (!currentUserId || target.band_id === bandId) return;
     setSwitchingBandId(target.band_id);
@@ -357,7 +391,6 @@ export default function BandOverviewPage() {
     }
   };
 
-  // เข้าร่วมวงด้วยรหัส (รองรับทั้งคนยังไม่มีวง และคนที่มีวงแล้วแต่อยากเข้าวงเพิ่ม)
   const handleJoinBand = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanCode = joinCodeInput.trim().toUpperCase();
@@ -383,7 +416,6 @@ export default function BandOverviewPage() {
         throw new Error(`ไม่พบรหัสวง "${cleanCode}" ในระบบ`);
       }
 
-      // เช็กว่าอยู่ในวงนี้แล้วหรือยัง
       const { data: existingMembership } = await supabase
         .from('band_members')
         .select('role')
@@ -427,7 +459,6 @@ export default function BandOverviewPage() {
     }
   };
 
-  // สร้างวงดนตรีใหม่ (คงเครื่องดนตรีเดิมไว้ ไม่เขียนทับเป็น 'Band Manager')
   const handleCreateBand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBandNameInput.trim()) return;
@@ -488,7 +519,112 @@ export default function BandOverviewPage() {
     }
   };
 
-  // สมาชิกกดออกจากวงดนตรีปัจจุบัน + ส่งแจ้งเตือนเฉพาะผู้จัดการวง
+  // ส่งคำเชิญแต่งตั้งผู้จัดการวง (ทั้งแบบผู้จัดการร่วม หรือ โอนสิทธิ์)
+  const handleSendManagerInvite = async () => {
+    if (!promoteTarget || !bandId || !currentUserId) return;
+    setSendingInvite(true);
+    setInviteStatusMessage(null);
+
+    try {
+      // ตรวจสอบว่ามีคำเชิญที่ยังรอการกดยืนยันอยู่หรือไม่
+      const { data: existingInvites } = await supabase
+        .from('notifications')
+        .select('id')
+        .eq('band_id', bandId)
+        .eq('recipient_user_id', promoteTarget.id)
+        .eq('is_read', false)
+        .in('type', ['manager_invite_co', 'manager_invite_transfer']);
+
+      if (existingInvites && existingInvites.length > 0) {
+        setInviteStatusMessage({
+          type: 'error',
+          text: `ได้ส่งคำเชิญไปยัง ${promoteTarget.full_name} แล้ว รอสมาชิกกดยืนยันในหน้าต่างแจ้งเตือน`,
+        });
+        setSendingInvite(false);
+        return;
+      }
+
+      const inviteType =
+        promoteMode === 'co' ? 'manager_invite_co' : 'manager_invite_transfer';
+      const inviteTitle =
+        promoteMode === 'co'
+          ? 'คำเชิญเป็นผู้จัดการร่วม'
+          : 'คำเชิญรับโอนสิทธิ์ผู้จัดการวง';
+      const inviteMessage =
+        promoteMode === 'co'
+          ? `${currentUserName} เชิญคุณเป็นผู้จัดการร่วมของวง "${bandName}" กรุณากดยืนยันเพื่อรับตำแหน่ง`
+          : `${currentUserName} ต้องการโอนสิทธิ์ตำแหน่งผู้จัดการวง "${bandName}" ให้คุณ (ผู้จัดการเดิมจะเปลี่ยนเป็นสมาชิกวง)`;
+
+      const { error } = await supabase.from('notifications').insert({
+        band_id: bandId,
+        recipient_user_id: promoteTarget.id,
+        target_role: 'member',
+        type: inviteType,
+        title: inviteTitle,
+        message: inviteMessage,
+      });
+
+      if (error) throw error;
+
+      setInviteStatusMessage({
+        type: 'success',
+        text: `ส่งแจ้งเตือนเชิญ ${promoteTarget.full_name} เรียบร้อยแล้ว`,
+      });
+      setTimeout(() => {
+        setPromoteTarget(null);
+        setInviteStatusMessage(null);
+      }, 1200);
+    } catch (err: any) {
+      setInviteStatusMessage({
+        type: 'error',
+        text: err.message || 'ส่งคำเชิญไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+      });
+    } finally {
+      setSendingInvite(false);
+    }
+  };
+
+  // ยกเลิกการเป็นผู้จัดการวง (เมื่อวงมีผู้จัดการมากกว่า 1 คน)
+  const handleDemoteManager = async () => {
+    if (!demoteTarget || !bandId || managersCount <= 1) return;
+    setDemotingManager(true);
+
+    try {
+      await supabase
+        .from('band_members')
+        .update({ role: 'member' })
+        .eq('band_id', bandId)
+        .eq('user_id', demoteTarget.id);
+
+      await supabase
+        .from('profiles')
+        .update({ role: 'Band Member' })
+        .eq('id', demoteTarget.id)
+        .eq('band_id', bandId);
+
+      if (demoteTarget.id !== currentUserId) {
+        await supabase.from('notifications').insert({
+          band_id: bandId,
+          recipient_user_id: demoteTarget.id,
+          target_role: 'member',
+          type: 'info',
+          title: 'เปลี่ยนแปลงตำแหน่งในวง',
+          message: `${currentUserName} ได้ยกเลิกตำแหน่งผู้จัดการวงของคุณในวง "${bandName}" สถานะของคุณเปลี่ยนเป็นนักดนตรีแล้ว`,
+        });
+        setDemoteTarget(null);
+        await fetchBandData();
+      } else {
+        // หากกดสละตำแหน่งผู้จัดการของตนเอง ให้รีโหลดหน้าเพื่อสลับเป็นมุมมองสมาชิก
+        setDemoteTarget(null);
+        window.location.reload();
+      }
+    } catch (err: any) {
+      alert(`ยกเลิกการเป็นผู้จัดการวงไม่สำเร็จ: ${err.message}`);
+    } finally {
+      setDemotingManager(false);
+    }
+  };
+
   const handleLeaveBand = async () => {
     if (!bandId) return;
     setLeavingBand(true);
@@ -498,7 +634,6 @@ export default function BandOverviewPage() {
       } = await supabase.auth.getUser();
       if (!user) throw new Error('กรุณาเข้าสู่ระบบก่อนดำเนินการ');
 
-      // 1. หาผู้จัดการวงทั้งหมดเพื่อส่งแจ้งเตือนเฉพาะผู้จัดการ
       const managers = members.filter((m) => m.role === 'Band Manager' && m.id !== user.id);
       if (managers.length > 0) {
         const notifRows = managers.map((mgr) => ({
@@ -512,14 +647,12 @@ export default function BandOverviewPage() {
         await supabase.from('notifications').insert(notifRows);
       }
 
-      // 2. ลบออกจาก band_members ของวงนี้ (คลิปซ้อมเดิมยังผูกกับ user_id + band_id ไว้ ไม่หายหากกลับเข้าวง)
       await supabase
         .from('band_members')
         .delete()
         .eq('band_id', bandId)
         .eq('user_id', user.id);
 
-      // 3. หาวงอื่นที่ยังสังกัดอยู่เพื่อสลับไปให้อัตโนมัติ (ถ้าไม่มี ให้เป็น null)
       const remainingBands = userBands.filter((b) => b.band_id !== bandId);
       const nextBand = remainingBands[0] || null;
 
@@ -547,19 +680,16 @@ export default function BandOverviewPage() {
     }
   };
 
-  // ผู้จัดการกด "ยกเลิกการเป็นสมาชิกวง" (เตะสมาชิกออก)
   const handleKickMember = async () => {
     if (!kickTarget || !bandId) return;
     setKickingMember(true);
     try {
-      // 1. ลบสมาชิกออกจาก band_members ของวงนี้
       await supabase
         .from('band_members')
         .delete()
         .eq('band_id', bandId)
         .eq('user_id', kickTarget.id);
 
-      // 2. ตรวจสอบว่าสมาชิกคนนั้นมีวงอื่นอยู่ไหม เพื่อย้าย active band ให้
       const { data: otherBands } = await supabase
         .from('band_members')
         .select('band_id, role')
@@ -567,7 +697,6 @@ export default function BandOverviewPage() {
 
       const fallbackBand = otherBands?.[0] || null;
 
-      // อัปเดต profiles ของสมาชิกเฉพาะกรณีที่ active band ของเขาคือวงนี้
       await supabase
         .from('profiles')
         .update({
@@ -582,7 +711,6 @@ export default function BandOverviewPage() {
         .eq('id', kickTarget.id)
         .eq('band_id', bandId);
 
-      // 3. แจ้งเตือนสมาชิกที่ถูกยกเลิกการเป็นสมาชิกวง
       await supabase.from('notifications').insert({
         band_id: bandId,
         recipient_user_id: kickTarget.id,
@@ -601,12 +729,10 @@ export default function BandOverviewPage() {
     }
   };
 
-  // ผู้จัดการกด "ยุบวง"
   const handleDisbandBand = async () => {
     if (!bandId || !currentUserId) return;
     setDisbandingBand(true);
     try {
-      // 1. แจ้งเตือนสมาชิกทุกคนในวง (ยกเว้นตัวผู้จัดการเอง)
       const otherMembers = members.filter((m) => m.id !== currentUserId);
       if (otherMembers.length > 0) {
         const notifRows = otherMembers.map((m) => ({
@@ -620,7 +746,6 @@ export default function BandOverviewPage() {
         await supabase.from('notifications').insert(notifRows);
       }
 
-      // 2. เคลียร์ band_id ของสมาชิกทุกคนที่กำลังเปิดวงนี้อยู่
       for (const m of members) {
         const { data: mOtherBands } = await supabase
           .from('band_members')
@@ -644,7 +769,6 @@ export default function BandOverviewPage() {
           .eq('band_id', bandId);
       }
 
-      // 3. ลบวงออกจากตาราง bands (CASCADE จะลบ band_members ที่เกี่ยวข้องให้อัตโนมัติ)
       const { error: delErr } = await supabase.from('bands').delete().eq('id', bandId);
       if (delErr) throw delErr;
 
@@ -688,8 +812,8 @@ export default function BandOverviewPage() {
     return (
       <div className="min-h-screen w-full bg-[#080d1a] flex flex-col items-center justify-center text-white">
         <Loader2 className={`w-8 h-8 ${roleTheme.spinner} animate-spin mb-3`} />
-        <p className="text-xs text-slate-400 font-mono tracking-widest uppercase">
-          Loading Band Data...
+        <p className="text-xs text-slate-400 tracking-wider">
+          กำลังโหลดข้อมูลวงดนตรี...
         </p>
       </div>
     );
@@ -713,7 +837,7 @@ export default function BandOverviewPage() {
                 <div>
                   <div className="inline-flex items-center space-x-1.5 px-3 py-0.5 rounded-full bg-[#181D2E] border border-slate-700/60 text-[10px] text-slate-300 font-medium mb-1">
                     <Sparkles className={`w-3 h-3 ${roleTheme.accentText}`} />
-                    <span>Solo Practicing Mode</span>
+                    <span>โหมดฝึกซ้อมเดี่ยว</span>
                   </div>
                   <h2 className="text-2xl font-black tracking-tight text-white">
                     การจัดการวงดนตรี
@@ -768,7 +892,7 @@ export default function BandOverviewPage() {
                 <form onSubmit={handleJoinBand} className="mt-5 space-y-4">
                   <div>
                     <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                      รหัสคำเชิญเข้าวงดนตรี (Band Code)
+                      รหัสคำเชิญเข้าวงดนตรี
                     </label>
                     <input
                       type="text"
@@ -796,14 +920,14 @@ export default function BandOverviewPage() {
                 <form onSubmit={handleCreateBand} className="mt-5 space-y-4">
                   <div>
                     <label className="text-xs font-semibold text-slate-300 block mb-1.5">
-                      ตั้งชื่อวงดนตรีของคุณ (Band Name)
+                      ตั้งชื่อวงดนตรีของคุณ
                     </label>
                     <input
                       type="text"
                       required
                       value={newBandNameInput}
                       onChange={(e) => setNewBandNameInput(e.target.value)}
-                      placeholder="เช่น Bodyslam, The Parkinson"
+                      placeholder="เช่น วงบอดี้สแลม, เดอะพาร์กินสัน"
                       className="w-full bg-[#161B2E] border border-[#2B3552] rounded-2xl px-4 py-3 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-rose-500 transition"
                     />
                   </div>
@@ -826,7 +950,7 @@ export default function BandOverviewPage() {
         ) : (
           /* กรณีที่ 2: มีสังกัดวงแล้ว */
           <>
-            {/* แถบสลับวงดนตรี (แสดงเมื่ออยู่หลายวง หรือแสดงให้จัดการวงได้สะดวก) */}
+            {/* แถบสลับวงดนตรี */}
             {userBands.length > 1 && (
               <div className="mb-5 p-3.5 rounded-2xl bg-[#0e1422] border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="flex items-center space-x-2 text-xs text-slate-300 font-semibold shrink-0">
@@ -874,11 +998,11 @@ export default function BandOverviewPage() {
                   {isManager ? (
                     <span className="flex items-center space-x-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-950 border border-rose-800 text-rose-400">
                       <Crown className="w-3 h-3" />
-                      <span>Manager Panel</span>
+                      <span>ผู้จัดการวง</span>
                     </span>
                   ) : (
                     <span className="text-xs text-sky-400 font-semibold px-2 py-0.5 rounded bg-sky-950 border border-sky-800">
-                      Band Member
+                      สมาชิกวง
                     </span>
                   )}
                 </div>
@@ -899,7 +1023,7 @@ export default function BandOverviewPage() {
                 </div>
               </div>
 
-              {/* ปุ่มจัดการวง (ไม่มีปุ่มรีเฟรชแล้ว) */}
+              {/* ปุ่มจัดการวง */}
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => {
@@ -946,7 +1070,7 @@ export default function BandOverviewPage() {
               </div>
             </div>
 
-            {/* กระดานประกาศ Realtime */}
+            {/* กระดานประกาศเรียลไทม์ */}
             <div
               className={`border rounded-3xl p-5 mt-6 shadow-sm bg-[#0e1422] ${roleTheme.cardBorder}`}
             >
@@ -960,7 +1084,7 @@ export default function BandOverviewPage() {
                     <span
                       className={`text-[10px] px-2 py-0.5 rounded-full border ${roleTheme.boardBadge}`}
                     >
-                      Realtime
+                      เรียลไทม์
                     </span>
                   </div>
                   <p className="text-xs text-slate-200 mt-2 leading-relaxed bg-[#070b14] p-3.5 rounded-xl border border-slate-800/80 font-light whitespace-pre-line break-words">
@@ -977,6 +1101,11 @@ export default function BandOverviewPage() {
                   <Users className={`w-5 h-5 ${roleTheme.accentText}`} />
                   <span>สมาชิกในวง ({members.length} คน)</span>
                 </h2>
+                {managersCount > 1 && (
+                  <span className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/80 px-2.5 py-0.5 rounded-full">
+                    ผู้จัดการวงร่วม {managersCount} คน
+                  </span>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
@@ -1037,7 +1166,7 @@ export default function BandOverviewPage() {
                           </div>
                         </div>
 
-                        {/* รายละเอียดสมาชิก (Bio) */}
+                        {/* รายละเอียดสมาชิก */}
                         {member.bio && member.bio.trim() !== '' && (
                           <div className="mt-3 p-2.5 rounded-xl bg-[#0b101d] border border-slate-800/70">
                             <div className="flex items-start space-x-1.5">
@@ -1069,24 +1198,57 @@ export default function BandOverviewPage() {
                         </div>
                       </div>
 
-                      {/* ปุ่มสำหรับผู้จัดการ: ดูคลิปซ้อมได้ทุกคน (รวมตัวผู้จัดการเอง) + ปุ่มยกเลิกการเป็นสมาชิกวง */}
+                      {/* ปุ่มจัดการสำหรับผู้จัดการวง: จัดวางแนวตั้ง (บน-ล่าง) พอดีการ์ดทุกขนาดหน้าจอ */}
                       {isManager && (
-                        <div className="mt-4 pt-3 border-t border-slate-800/60 flex flex-wrap items-center justify-between gap-2">
+                        <div className="mt-4 pt-3 border-t border-slate-800/60 flex flex-col gap-2">
                           <button
+                            type="button"
                             onClick={() => router.push(`/stack?memberId=${member.id}`)}
-                            className="flex-1 py-1.5 px-2.5 bg-rose-950/60 hover:bg-rose-900 border border-rose-800 rounded-lg text-rose-300 text-xs flex items-center justify-center space-x-1 transition"
+                            className="w-full py-2 px-3 bg-rose-950/60 hover:bg-rose-900 border border-rose-800 rounded-xl text-rose-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
                           >
-                            <Video className="w-3.5 h-3.5" />
+                            <Video className="w-3.5 h-3.5 shrink-0" />
                             <span>{isSelf ? 'ดูคลิปซ้อมของฉัน' : 'ตรวจคลิปซ้อม'}</span>
                           </button>
 
+                          {/* ปุ่มแต่งตั้งเป็นผู้จัดการวง (สำหรับสมาชิกที่ยังไม่ได้เป็นผู้จัดการ) */}
+                          {!isSelf && !isMemberManager && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setPromoteTarget(member);
+                                setPromoteMode('co');
+                                setInviteStatusMessage(null);
+                              }}
+                              className="w-full py-2 px-3 bg-amber-950/50 hover:bg-amber-900/70 border border-amber-700/70 rounded-xl text-amber-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                            >
+                              <UserCheck className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                              <span>แต่งตั้งเป็นผู้จัดการวง</span>
+                            </button>
+                          )}
+
+                          {/* ปุ่มยกเลิกการเป็นผู้จัดการวง (แสดงเมื่อมีผู้จัดการมากกว่า 1 คน) */}
+                          {isMemberManager && managersCount > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => setDemoteTarget(member)}
+                              className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl text-slate-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                            >
+                              <ShieldOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                              <span>
+                                {isSelf
+                                  ? 'ยกเลิกการเป็นผู้จัดการวง (สละสิทธิ์)'
+                                  : 'ยกเลิกการเป็นผู้จัดการวง'}
+                              </span>
+                            </button>
+                          )}
+
                           {!isSelf && (
                             <button
+                              type="button"
                               onClick={() => setKickTarget(member)}
-                              className="py-1.5 px-2.5 bg-red-950/50 hover:bg-red-900/80 border border-red-900/80 rounded-lg text-red-300 text-[11px] flex items-center space-x-1 transition"
-                              title="ยกเลิกการเป็นสมาชิกวง"
+                              className="w-full py-2 px-3 bg-red-950/50 hover:bg-red-900/80 border border-red-900/80 rounded-xl text-red-300 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
                             >
-                              <UserMinus className="w-3.5 h-3.5" />
+                              <UserMinus className="w-3.5 h-3.5 shrink-0" />
                               <span>ยกเลิกการเป็นสมาชิกวง</span>
                             </button>
                           )}
@@ -1111,7 +1273,7 @@ export default function BandOverviewPage() {
                     required
                     value={managerReport}
                     onChange={(e) => setManagerReport(e.target.value)}
-                    placeholder="พิมพ์ประกาศถึงลูกวงที่นี่..."
+                    placeholder="พิมพ์ประกาศถึงสมาชิกในวงที่นี่..."
                     className="w-full bg-[#182235] border border-slate-700/80 rounded-2xl p-4 text-sm text-white focus:outline-none focus:border-rose-500 transition placeholder-slate-500 resize-y"
                   />
                   <div className="flex items-center justify-between pt-1">
@@ -1138,7 +1300,184 @@ export default function BandOverviewPage() {
         )}
       </main>
 
-      {/* Modal เข้าร่วมวงอื่นเพิ่มเติม */}
+      {/* หน้าต่างแต่งตั้งผู้จัดการวง (เลือกรูปแบบสิทธิ์ได้ทั้ง 2 แบบ) */}
+      {promoteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+            <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <Crown className="w-4 h-4 text-amber-400" />
+                <span>แต่งตั้งเป็นผู้จัดการวง</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setPromoteTarget(null)}
+                className="text-slate-400 hover:text-white"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-300 leading-relaxed">
+              เลือกรูปแบบสิทธิ์ผู้จัดการวงสำหรับ{' '}
+              <span className="text-amber-300 font-bold">{promoteTarget.full_name}</span>{' '}
+              (ระบบจะส่งแจ้งเตือนให้สมาชิกกดยืนยันก่อนเปลี่ยนสถานะ)
+            </p>
+
+            {inviteStatusMessage && (
+              <div
+                className={`p-3 rounded-xl text-xs flex items-start space-x-2 border ${
+                  inviteStatusMessage.type === 'success'
+                    ? 'bg-emerald-950/60 border-emerald-800 text-emerald-300'
+                    : 'bg-red-950/60 border-red-800 text-red-300'
+                }`}
+              >
+                {inviteStatusMessage.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400 mt-0.5" />
+                ) : (
+                  <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                )}
+                <span>{inviteStatusMessage.text}</span>
+              </div>
+            )}
+
+            <div className="space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setPromoteMode('co')}
+                className={`w-full p-3.5 rounded-2xl border text-left transition ${
+                  promoteMode === 'co'
+                    ? 'bg-[#1a2133] border-rose-500 ring-1 ring-rose-500 text-white'
+                    : 'bg-[#131724] border-slate-800 text-slate-400 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">
+                    1. แต่งตั้งเป็นผู้จัดการร่วม
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800">
+                    มีผู้จัดการหลายคนได้
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                  ทั้งคุณและ {promoteTarget.full_name} จะเป็นผู้จัดการวงพร้อมกัน
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPromoteMode('transfer')}
+                className={`w-full p-3.5 rounded-2xl border text-left transition ${
+                  promoteMode === 'transfer'
+                    ? 'bg-[#1a2133] border-amber-500 ring-1 ring-amber-500 text-white'
+                    : 'bg-[#131724] border-slate-800 text-slate-400 hover:border-slate-700'
+                }`}
+              >
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">
+                    2. โอนสิทธิ์ผู้จัดการวง
+                  </span>
+                  <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-950 text-amber-300 border border-amber-800">
+                    ส่งต่อตำแหน่ง
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-400 mt-1 leading-relaxed">
+                  เมื่อ {promoteTarget.full_name} กดยืนยัน สถานะของคุณจะเปลี่ยนกลับเป็นสมาชิกวง
+                </p>
+              </button>
+            </div>
+
+            <div className="flex items-center space-x-2.5 pt-2">
+              <button
+                type="button"
+                disabled={sendingInvite}
+                onClick={() => setPromoteTarget(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={sendingInvite}
+                onClick={handleSendManagerInvite}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 text-white text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm"
+              >
+                {sendingInvite ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>กำลังส่งคำเชิญ...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5" />
+                    <span>ส่งแจ้งเตือนยืนยัน</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* หน้าต่างยืนยันยกเลิกการเป็นผู้จัดการวง */}
+      {demoteTarget && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-950/80 border border-amber-800/80 text-amber-400 flex items-center justify-center mx-auto shadow-inner">
+              <ShieldOff className="w-7 h-7" />
+            </div>
+
+            <div className="space-y-1.5">
+              <h3 className="text-base font-bold text-white tracking-tight">
+                ยกเลิกการเป็นผู้จัดการวง?
+              </h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                {demoteTarget.id === currentUserId ? (
+                  <>
+                    คุณต้องการยกเลิกตำแหน่งผู้จัดการวงของตนเองในวง{' '}
+                    <span className="text-white font-semibold">&quot;{bandName}&quot;</span>{' '}
+                    และกลับเป็นสมาชิกวงหรือไม่?
+                  </>
+                ) : (
+                  <>
+                    คุณต้องการยกเลิกตำแหน่งผู้จัดการวงของ{' '}
+                    <span className="text-amber-300 font-semibold">{demoteTarget.full_name}</span>{' '}
+                    ให้กลับเป็นสมาชิกวงหรือไม่?
+                  </>
+                )}
+              </p>
+            </div>
+
+            <div className="flex items-center space-x-2.5 pt-2">
+              <button
+                type="button"
+                disabled={demotingManager}
+                onClick={() => setDemoteTarget(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={demotingManager}
+                onClick={handleDemoteManager}
+                className="flex-1 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 text-white text-xs font-bold transition flex items-center justify-center space-x-1.5 shadow-sm"
+              >
+                {demotingManager ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>กำลังดำเนินการ...</span>
+                  </>
+                ) : (
+                  <span>ยืนยันยกเลิกตำแหน่ง</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* หน้าต่างเข้าร่วมวงอื่นเพิ่มเติม */}
       {isJoinModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl">
@@ -1202,7 +1541,7 @@ export default function BandOverviewPage() {
         </div>
       )}
 
-      {/* Modal สร้างวงดนตรีใหม่ */}
+      {/* หน้าต่างสร้างวงดนตรีใหม่ */}
       {isCreateModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl">
@@ -1226,7 +1565,7 @@ export default function BandOverviewPage() {
                   required
                   value={newBandNameInput}
                   onChange={(e) => setNewBandNameInput(e.target.value)}
-                  placeholder="เช่น Bodyslam, Slot Machine"
+                  placeholder="เช่น วงบอดี้สแลม, สล็อตแมชชีน"
                   className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-rose-500"
                 />
               </div>
@@ -1243,14 +1582,14 @@ export default function BandOverviewPage() {
                 ) : (
                   <Crown className="w-4 h-4" />
                 )}
-                <span>ยืนยันสร้างวงและเป็น Manager</span>
+                <span>ยืนยันสร้างวงและเป็นผู้จัดการวง</span>
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Modal ยืนยันการออกจากวงสำหรับสมาชิก */}
+      {/* หน้าต่างยืนยันการออกจากวงสำหรับสมาชิก */}
       {isLeaveModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">
@@ -1301,7 +1640,7 @@ export default function BandOverviewPage() {
         </div>
       )}
 
-      {/* Modal ยืนยันยกเลิกการเป็นสมาชิกวง (เตะสมาชิกออก) */}
+      {/* หน้าต่างยืนยันยกเลิกการเป็นสมาชิกวง */}
       {kickTarget && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">
@@ -1349,7 +1688,7 @@ export default function BandOverviewPage() {
         </div>
       )}
 
-      {/* Modal ยืนยันยุบวงดนตรี */}
+      {/* หน้าต่างยืนยันยุบวงดนตรี */}
       {isDisbandModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-red-900/70 rounded-3xl p-6 shadow-2xl space-y-4">

@@ -20,6 +20,17 @@ import {
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
 
+const MODE_OPTIONS: { key: 'audio' | 'video' | 'upload'; label: string }[] = [
+  { key: 'audio', label: 'บันทึกเสียง' },
+  { key: 'video', label: 'เสียงและวิดีโอ' },
+  { key: 'upload', label: 'อัปโหลดไฟล์' },
+];
+
+const formatKeyThai = (rawKey: string) => {
+  const norm = normalizeKeyId(rawKey);
+  return norm.replace(' Major', ' เมเจอร์').replace(' Minor', ' ไมเนอร์');
+};
+
 function PracticeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
@@ -40,7 +51,7 @@ function PracticeContent() {
   // ขอบเขตการซ้อม: ซ้อมรวมวง (band) กับ ซ้อมเดี่ยว (personal)
   const [rehearsalScope, setRehearsalScope] = useState<'band' | 'personal'>('personal');
 
-  // ชุดสีตามบทบาท: Manager (แดงกุหลาบ / Rose) vs Member (ฟ้าสดใส / Sky Blue)
+  // ชุดสีตามบทบาท: ผู้จัดการวง (แดงกุหลาบ) vs สมาชิกวง (ฟ้าสดใส)
   const roleTheme = isManager
     ? {
         recordBtn: 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm',
@@ -73,7 +84,7 @@ function PracticeContent() {
     }
   }, [isManager, bandId]);
 
-  // Metronome & Key Controls (ใช้มาตรฐาน 24 คีย์จาก lib/musicKeys.ts)
+  // การควบคุมเครื่องให้จังหวะและคีย์เพลง (ใช้มาตรฐาน 24 คีย์จาก lib/musicKeys.ts)
   const [bpm, setBpm] = useState(paramBpm ? Number(paramBpm) : 120);
   const [isMetronomeOn, setIsMetronomeOn] = useState(false);
   const [keyRoot, setKeyRoot] = useState<string>(
@@ -111,7 +122,7 @@ function PracticeContent() {
     if (paramSongId) setSelectedSongId(paramSongId);
   }, [paramSongId]);
 
-  // Recording State
+  // สถานะการบันทึกเสียงและวิดีโอ
   const [isRecording, setIsRecording] = useState(false);
   const [timer, setTimer] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
@@ -135,14 +146,14 @@ function PracticeContent() {
     };
   }, []);
 
-  // อัปเดตข้อมูลเมื่อเปลี่ยนค่า Query Parameter
+  // อัปเดตข้อมูลเมื่อเปลี่ยนค่าพารามิเตอร์จากลิงก์
   useEffect(() => {
     if (paramSong) setSessionTitle(paramSong);
     if (paramBpm) setBpm(Number(paramBpm));
     if (paramKey) setKeyRoot(normalizeKeyId(paramKey));
   }, [paramSong, paramBpm, paramKey]);
 
-  // Metronome Audio Engine
+  // ระบบเสียงเครื่องให้จังหวะ (Metronome)
   useEffect(() => {
     let intervalId: any;
     if (isMetronomeOn) {
@@ -176,7 +187,7 @@ function PracticeContent() {
     return () => clearInterval(intervalId);
   }, [isMetronomeOn, bpm]);
 
-  // Timer Counter
+  // ตัวจับเวลาการบันทึก
   useEffect(() => {
     let interval: any;
     if (isRecording) {
@@ -195,7 +206,7 @@ function PracticeContent() {
     return `${mm}:${ss}.${ms}`;
   };
 
-  // บันทึกไฟล์ อัปโหลด Storage และบันทึกลงตาราง practice_sessions
+  // บันทึกไฟล์ อัปโหลดขึ้นระบบจัดเก็บ และบันทึกลงตาราง practice_sessions
   const handleSaveAndUpload = async (
     mediaBlob: Blob,
     mediaType: 'audio' | 'video',
@@ -242,7 +253,7 @@ function PracticeContent() {
         });
 
       if (uploadError) {
-        throw new Error(`[Storage Error] ${uploadError.message}`);
+        throw new Error(`[ข้อผิดพลาดพื้นที่จัดเก็บ] ${uploadError.message}`);
       }
 
       const {
@@ -299,10 +310,10 @@ function PracticeContent() {
         .single();
 
       if (sessionError) {
-        throw new Error(`[Database Error] ${sessionError.message}`);
+        throw new Error(`[ข้อผิดพลาดฐานข้อมูล] ${sessionError.message}`);
       }
 
-      // สั่งกระตุ้น Python Audio Engine ทันที (Non-blocking)
+      // สั่งกระตุ้นระบบวิเคราะห์เสียงทันที
       triggerSessionAnalysis(sessionData.id);
 
       router.push(`/stack?sessionId=${sessionData.id}`);
@@ -373,7 +384,7 @@ function PracticeContent() {
       <TopHeader />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
-        {/* แถบหัว Session และ สลับโหมด */}
+        {/* แถบหัวข้อรอบซ้อม และสลับโหมด */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80 mb-5">
           <div className="flex items-center space-x-2">
             {isEditingTitle ? (
@@ -404,26 +415,27 @@ function PracticeContent() {
           </div>
 
           <div className="bg-slate-900 p-1 rounded-xl flex border border-slate-800 text-xs">
-            {(['audio', 'video', 'upload'] as const).map((m) => (
+            {MODE_OPTIONS.map((m) => (
               <button
-                key={m}
-                onClick={() => !isRecording && setMode(m)}
-                className={`flex-1 sm:flex-initial px-3 py-1.5 font-medium rounded-lg capitalize transition ${
-                  mode === m ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
+                key={m.key}
+                type="button"
+                onClick={() => !isRecording && setMode(m.key)}
+                className={`flex-1 sm:flex-initial px-3 py-1.5 font-medium rounded-lg transition ${
+                  mode === m.key ? 'bg-slate-800 text-white' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
-                {m === 'video' ? 'Audio & Video' : m}
+                {m.label}
               </button>
             ))}
           </div>
         </div>
 
-        {/* Layout หลัก: หน้าจอมอนิเตอร์ + แผงควบคุม */}
+        {/* โครงสร้างหลัก: หน้าจอมอนิเตอร์ + แผงควบคุม */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* ฝั่งซ้าย: จอมอนิเตอร์การซ้อม */}
           <div className="lg:col-span-8 flex flex-col items-center">
             <div className="w-full bg-[#0d1220] rounded-2xl border border-slate-800 p-6 flex flex-col items-center justify-between min-h-[320px] sm:min-h-[380px]">
-              {/* Audio Mode */}
+              {/* โหมดบันทึกเสียง */}
               <div className="w-full flex-1 flex flex-col items-center justify-center">
                 {mode === 'audio' && (
                   <div className="flex flex-col items-center justify-center space-y-4 py-8">
@@ -444,7 +456,7 @@ function PracticeContent() {
                   </div>
                 )}
 
-                {/* Video Mode */}
+                {/* โหมดเสียงและวิดีโอ */}
                 {mode === 'video' && (
                   <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800">
                     <video
@@ -462,7 +474,7 @@ function PracticeContent() {
                   </div>
                 )}
 
-                {/* Upload Mode */}
+                {/* โหมดอัปโหลดไฟล์ */}
                 {mode === 'upload' && (
                   <label className="flex flex-col items-center justify-center w-full py-12 border-2 border-dashed border-slate-800 rounded-xl cursor-pointer hover:bg-slate-800/20 transition text-center px-4">
                     <UploadCloud className="w-10 h-10 text-slate-400 mb-2" />
@@ -470,7 +482,7 @@ function PracticeContent() {
                       แตะเพื่อเลือกไฟล์เสียงหรือวิดีโอ
                     </p>
                     <p className="text-[11px] text-slate-500 mt-0.5">
-                      รองรับ MP4, MOV, M4A, MP3, WAV (ไม่เกิน 50 MB)
+                      รองรับไฟล์ MP4, MOV, M4A, MP3, WAV (ขนาดไม่เกิน 50 เมกะไบต์)
                     </p>
                     <input
                       type="file"
@@ -480,7 +492,7 @@ function PracticeContent() {
                         const file = e.target.files?.[0];
                         if (file) {
                           if (file.size > 50 * 1024 * 1024) {
-                            alert('ขนาดไฟล์เกิน 50 MB กรุณาตัดไฟล์ให้สั้นลง');
+                            alert('ขนาดไฟล์เกิน 50 เมกะไบต์ กรุณาตัดไฟล์ให้สั้นลง');
                             return;
                           }
                           const isVideo = file.type.startsWith('video');
@@ -533,7 +545,7 @@ function PracticeContent() {
             </div>
           </div>
 
-          {/* ฝั่งขวา: แผงควบคุม BPM, Scope และ Key Tuning */}
+          {/* ฝั่งขวา: แผงควบคุมจังหวะ รูปแบบการซ้อม และคีย์เพลง */}
           <div className="lg:col-span-4 w-full space-y-4">
             {/* สวิตช์สลับโหมด ซ้อมรวมวง / ซ้อมเดี่ยว (แสดงเมื่อมีสังกัดวง) */}
             {bandId && (
@@ -587,7 +599,7 @@ function PracticeContent() {
 
             {/* แผงควบคุมจังหวะและคีย์ */}
             <div className="bg-[#0d1220] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
-              <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+              <h2 className="text-xs font-semibold text-slate-400 tracking-wider">
                 การตั้งค่าจังหวะและคีย์
               </h2>
 
@@ -609,20 +621,20 @@ function PracticeContent() {
                   }}
                   className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none"
                 >
-                  <option value="">-- ซ้อมอิสระ (เทียบเฉพาะ Metronome / Key) --</option>
+                  <option value="">-- ซ้อมอิสระ (เทียบเฉพาะเครื่องให้จังหวะ / คีย์เพลง) --</option>
                   {availableSongs.map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.title} ({s.bpm} BPM | คีย์ {normalizeKeyId(s.key_signature)})
+                      {s.title} ({s.bpm} จังหวะ/นาที | คีย์ {formatKeyThai(s.key_signature)})
                     </option>
                   ))}
                 </select>
               </div>
 
               <div className="grid grid-cols-1 gap-3">
-                {/* BPM Control */}
+                {/* ตัวควบคุมความเร็วเพลง */}
                 <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col items-center">
                   <span className="text-[11px] text-slate-400 font-medium mb-1">
-                    BPM (Metronome)
+                    ความเร็วเพลง (จังหวะต่อนาที)
                   </span>
 
                   <div className="flex items-center space-x-3 my-1.5">
@@ -660,7 +672,7 @@ function PracticeContent() {
                     </div>
                   </div>
 
-                  {/* สลับเปิด/ปิด Metronome */}
+                  {/* สลับเปิด/ปิดเครื่องให้จังหวะ */}
                   <div className="flex bg-slate-950 rounded-lg p-1 w-full max-w-[120px] mt-1">
                     <button
                       type="button"
@@ -680,7 +692,7 @@ function PracticeContent() {
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      On
+                      เปิด
                     </button>
                     <button
                       type="button"
@@ -691,15 +703,15 @@ function PracticeContent() {
                           : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
-                      Off
+                      ปิด
                     </button>
                   </div>
                 </div>
 
-                {/* Key Reference Control (UI 24 คีย์ Major/Minor พร้อมคอร์ดประจำคีย์) */}
+                {/* ตัวเลือกคีย์เพลงแบบ Drop-up */}
                 <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
                   <KeySelector
-                    label="Key Reference (Root Scale Tuning)"
+                    label="คีย์อ้างอิง (ตั้งค่าสเกลหลัก)"
                     value={keyRoot}
                     onChange={(newKey) => setKeyRoot(newKey)}
                     originalKey={
@@ -717,7 +729,7 @@ function PracticeContent() {
 
       <OnboardingModal />
 
-      {/* Loading Overlay */}
+      {/* หน้าต่างกำลังอัปโหลด */}
       {isUploading && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center">
           <Loader2 className={`w-9 h-9 ${roleTheme.spinner} animate-spin mb-3`} />

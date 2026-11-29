@@ -17,25 +17,44 @@ import {
   Loader2,
   PlusCircle,
   X,
-  Settings,
   FileText,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
 
-const INSTRUMENT_OPTIONS = [
+const USER_ROLE_OPTIONS = [
   'กลองชุด (Drums)',
-  'กีตาร์โซโล่ (Lead Guitar)',
-  'กีตาร์คอร์ด (Rhythm Guitar)',
+  'กีตาร์ (Guitar)',
   'เบส (Bass)',
-  'ร้องนำ (Lead Vocal)',
+  'นักร้อง (Vocal)',
   'คีย์บอร์ด (Keyboard)',
   'อื่น ๆ (Extra)',
 ];
 
+const normalizeUserRoleOption = (rawValue?: string | null) => {
+  const clean = (rawValue || '').trim();
+  if (!clean) return '';
+  if (
+    clean.includes('กีตาร์โซโล่') ||
+    clean.includes('กีตาร์คอร์ด') ||
+    clean === 'Lead Guitar' ||
+    clean === 'Rhythm Guitar'
+  ) {
+    return 'กีตาร์ (Guitar)';
+  }
+  if (
+    clean.includes('ร้องนำ') ||
+    clean === 'Lead Vocal' ||
+    clean === 'ร้องนำ (Lead Vocal)'
+  ) {
+    return 'นักร้อง (Vocal)';
+  }
+  return clean;
+};
+
 const formatRoleAndInstrument = (role: string, instrument?: string | null) => {
   const isMgr = role === 'Band Manager' || role === 'manager';
-  const cleanInst = (instrument || '').trim();
+  const cleanInst = normalizeUserRoleOption(instrument);
   const hasRealInstrument =
     cleanInst !== '' &&
     cleanInst !== 'Band Manager' &&
@@ -69,20 +88,20 @@ export default function SettingsPage() {
   const [isSaving, setIsSaving] = useState(false);
   const [copied, setCopied] = useState(false);
 
-  // สถานะการอัปโหลดรูปประจำตัว (Avatar)
+  // สถานะการอัปโหลดรูปประจำตัว
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
 
-  // ป๊อปอัปสร้างวงดนตรีใหม่
+  // หน้าต่างสร้างวงดนตรีใหม่
   const [isCreateBandModalOpen, setIsCreateBandModalOpen] = useState(false);
   const [newBandNameInput, setNewBandNameInput] = useState('');
   const [creatingBand, setCreatingBand] = useState(false);
 
-  // ป๊อปอัปยืนยันการออกจากวงดนตรีสำหรับสมาชิก
+  // หน้าต่างยืนยันการออกจากวงดนตรีสำหรับสมาชิก
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [leavingBand, setLeavingBand] = useState(false);
 
-  // สไตล์ธีมตามบทบาท (Manager: Rose / Member: Sky Blue)
+  // สไตล์ธีมตามบทบาท (ผู้จัดการวง: สีแดงกุหลาบ / สมาชิกวง: สีฟ้าสดใส)
   const roleTheme = isManager
     ? {
         primaryBtn: 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm',
@@ -109,15 +128,16 @@ export default function SettingsPage() {
     setName(userName || '');
     setCurrentBandName(bandId ? bandName || '' : '');
 
-    const normalizedInst =
-      defaultInst && defaultInst !== 'Band Manager'
-        ? defaultInst
+    const normalizedDefault = normalizeUserRoleOption(defaultInst);
+    const initialInst =
+      normalizedDefault && normalizedDefault !== 'Band Manager'
+        ? normalizedDefault
         : isManager
           ? 'ไม่ระบุ (ผู้จัดการอย่างเดียว)'
           : 'กลองชุด (Drums)';
-    setInstrument(normalizedInst);
+    setInstrument(initialInst);
 
-    // ดึงรูปประจำตัวและรายละเอียด (bio) จากฐานข้อมูล
+    // ดึงรูปประจำตัว รายละเอียด และบทบาทผู้ใช้งานจากฐานข้อมูล
     const fetchExtraProfile = async () => {
       try {
         const {
@@ -142,7 +162,7 @@ export default function SettingsPage() {
         }
 
         if (profile?.instrument && profile.instrument !== 'Band Manager') {
-          setInstrument(profile.instrument);
+          setInstrument(normalizeUserRoleOption(profile.instrument));
         }
       } catch (err) {
         console.error('Error fetching profile details:', err);
@@ -152,13 +172,13 @@ export default function SettingsPage() {
     fetchExtraProfile();
   }, [userName, bandName, bandId, defaultInst, isManager]);
 
-  // ฟังก์ชันอัปโหลดรูปเข้า Storage Bucket 'avatars'
+  // ฟังก์ชันอัปโหลดรูปเข้าพื้นที่จัดเก็บ 'avatars'
   const handleAvatarChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
-      alert('รูปภาพต้องมีขนาดไม่เกิน 5 MB');
+      alert('รูปภาพต้องมีขนาดไม่เกิน 5 เมกะไบต์');
       return;
     }
 
@@ -205,7 +225,7 @@ export default function SettingsPage() {
     }
   };
 
-  // ฟังก์ชันบันทึกการตั้งค่า (รวมเครื่องดนตรีของ Manager และรายละเอียด bio)
+  // ฟังก์ชันบันทึกการตั้งค่า
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setIsSaving(true);
@@ -216,27 +236,29 @@ export default function SettingsPage() {
       } = await supabase.auth.getUser();
       if (!user) return;
 
+      const normalizedRoleValue = normalizeUserRoleOption(instrument);
+
       const { error: profileError } = await supabase
         .from('profiles')
         .update({
           full_name: name.trim(),
-          instrument: instrument,
+          instrument: normalizedRoleValue,
           bio: bio.trim(),
         })
         .eq('id', user.id);
 
       if (profileError) throw profileError;
 
-      // อัปเดตตำแหน่งเครื่องดนตรีใน band_members ของวงปัจจุบันให้ตรงกัน
+      // อัปเดตบทบาทผู้ใช้งานในตารางสมาชิกวงปัจจุบันให้ตรงกัน
       if (bandId) {
         await supabase
           .from('band_members')
-          .update({ instrument: instrument })
+          .update({ instrument: normalizedRoleValue })
           .eq('band_id', bandId)
           .eq('user_id', user.id);
       }
 
-      // กรณี Manager แก้ไขชื่อวง
+      // กรณีผู้จัดการวงแก้ไขชื่อวง
       if (isManager && bandId && currentBandName.trim()) {
         const { error: bandError } = await supabase
           .from('bands')
@@ -255,7 +277,7 @@ export default function SettingsPage() {
     }
   };
 
-  // ฟังก์ชันสร้างวงใหม่ (คงเครื่องดนตรีเดิมไว้ ไม่เขียนทับเป็น 'Band Manager')
+  // ฟังก์ชันสร้างวงใหม่
   const handleCreateBand = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newBandNameInput.trim()) return;
@@ -283,7 +305,7 @@ export default function SettingsPage() {
 
       const preservedInst =
         instrument && instrument !== 'Band Manager'
-          ? instrument
+          ? normalizeUserRoleOption(instrument)
           : 'ไม่ระบุ (ผู้จัดการอย่างเดียว)';
 
       await supabase.from('band_members').upsert(
@@ -326,7 +348,6 @@ export default function SettingsPage() {
       } = await supabase.auth.getUser();
       if (!user) throw new Error('ไม่พบข้อมูลผู้ใช้งาน');
 
-      // หาผู้จัดการวงเพื่อส่งแจ้งเตือน
       const { data: mgrMembers } = await supabase
         .from('band_members')
         .select('user_id')
@@ -360,14 +381,12 @@ export default function SettingsPage() {
         await supabase.from('notifications').insert(notifRows);
       }
 
-      // ลบออกจาก band_members ของวงนี้
       await supabase
         .from('band_members')
         .delete()
         .eq('band_id', bandId)
         .eq('user_id', user.id);
 
-      // ตรวจสอบว่ามีวงอื่นเหลืออยู่ไหม
       const { data: remainingBands } = await supabase
         .from('band_members')
         .select('band_id, role')
@@ -418,7 +437,7 @@ export default function SettingsPage() {
   if (loading) {
     return (
       <div className="min-h-screen w-full bg-[#080b14] flex items-center justify-center text-white">
-        <p className="text-xs text-slate-400 font-mono tracking-wider">กำลังโหลดหน้าตั้งค่า...</p>
+        <p className="text-xs text-slate-400 tracking-wider">กำลังโหลดหน้าตั้งค่า...</p>
       </div>
     );
   }
@@ -428,12 +447,6 @@ export default function SettingsPage() {
       <TopHeader />
 
       <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-6 py-6 space-y-5">
-        {/* หัวข้อหน้า ตั้งค่า */}
-        <div className="flex items-center space-x-2 pb-1">
-          <Settings className={`w-5 h-5 ${roleTheme.accentText}`} />
-          <h1 className="text-xl font-bold tracking-tight text-white">ตั้งค่า</h1>
-        </div>
-
         {/* การ์ดสรุปข้อมูลบัญชี */}
         <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 flex flex-col sm:flex-row items-center text-center sm:text-left gap-4 shadow-sm">
           <div className="relative group shrink-0">
@@ -527,13 +540,13 @@ export default function SettingsPage() {
         {/* แบบฟอร์มตั้งค่าข้อมูลส่วนตัว */}
         <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
           <h2 className="text-sm font-bold text-slate-200 pb-3 border-b border-slate-800/80 mb-4">
-            ตั้งค่าข้อมูลบัญชีและเครื่องดนตรี
+            ตั้งค่าข้อมูลบัญชีและบทบาทผู้ใช้งาน
           </h2>
 
           <form onSubmit={handleSave} className="space-y-4">
             <div>
               <label className="text-xs text-slate-400 block mb-1">
-                ชื่อผู้ใช้งาน (Display Name)
+                ชื่อผู้ใช้งาน
               </label>
               <input
                 type="text"
@@ -548,7 +561,7 @@ export default function SettingsPage() {
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs text-slate-400">
-                    {isManager ? 'ชื่อวงดนตรีของคุณ (Band Name)' : 'สังกัดวงดนตรี'}
+                    {isManager ? 'ชื่อวงดนตรีของคุณ' : 'สังกัดวงดนตรี'}
                   </label>
                   {!isManager && (
                     <div className="flex items-center space-x-2">
@@ -593,7 +606,7 @@ export default function SettingsPage() {
               </div>
 
               <div>
-                <label className="text-xs text-slate-400 block mb-1">บทบาทในวงปัจจุบัน</label>
+                <label className="text-xs text-slate-400 block mb-1">สถานะในวงปัจจุบัน</label>
                 <input
                   type="text"
                   disabled
@@ -603,10 +616,10 @@ export default function SettingsPage() {
               </div>
             </div>
 
-            {/* เครื่องดนตรีประจำตำแหน่ง (เปิดให้เลือกได้ทั้ง Manager และ Member) */}
+            {/* บทบาทผู้ใช้งาน (เปิดให้เลือกได้ทั้งผู้จัดการวงและสมาชิกวง) */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs text-slate-400">เครื่องดนตรีประจำตำแหน่ง</label>
+                <label className="text-xs text-slate-400">บทบาทผู้ใช้งาน</label>
                 {isManager && (
                   <span className="text-[10px] text-slate-500">
                     ผู้จัดการวงสามารถเลือกตำแหน่งที่เล่นร่วมในวงได้
@@ -623,7 +636,7 @@ export default function SettingsPage() {
                     ไม่ระบุ (ผู้จัดการอย่างเดียว)
                   </option>
                 )}
-                {INSTRUMENT_OPTIONS.map((inst) => (
+                {USER_ROLE_OPTIONS.map((inst) => (
                   <option key={inst} value={inst}>
                     {inst}
                   </option>
@@ -631,7 +644,7 @@ export default function SettingsPage() {
               </select>
             </div>
 
-            {/* ช่องกรอกรายละเอียด (Bio) แสดงในหน้าสมาชิกของวงดนตรี */}
+            {/* ช่องกรอกรายละเอียดแสดงในหน้าสมาชิกของวงดนตรี */}
             <div>
               <div className="flex items-center justify-between mb-1">
                 <label className="text-xs text-slate-400 flex items-center gap-1">
@@ -645,7 +658,7 @@ export default function SettingsPage() {
                 maxLength={200}
                 value={bio}
                 onChange={(e) => setBio(e.target.value)}
-                placeholder="เช่น ถนัดแนว Rock / Pop, ว่างซ้อมเสาร์-อาทิตย์, ใช้กีตาร์ Stratocaster..."
+                placeholder="เช่น ถนัดแนวร็อก / ป็อป, ว่างซ้อมเสาร์-อาทิตย์, เล่นกีตาร์ไฟฟ้า..."
                 className={`w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none ${roleTheme.borderFocus} transition resize-none`}
               />
             </div>
@@ -684,7 +697,7 @@ export default function SettingsPage() {
         </div>
       </main>
 
-      {/* Modal สร้างวงดนตรีใหม่ */}
+      {/* หน้าต่างสร้างวงดนตรีใหม่ */}
       {isCreateBandModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl">
@@ -708,7 +721,7 @@ export default function SettingsPage() {
                   required
                   value={newBandNameInput}
                   onChange={(e) => setNewBandNameInput(e.target.value)}
-                  placeholder="เช่น Bodyslam, The Parkinson"
+                  placeholder="เช่น วงบอดี้สแลม, เดอะพาร์กินสัน"
                   className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-rose-500"
                 />
               </div>
@@ -725,14 +738,14 @@ export default function SettingsPage() {
                 ) : (
                   <Crown className="w-4 h-4" />
                 )}
-                <span>สร้างวงใหม่และเป็น Manager</span>
+                <span>สร้างวงใหม่และเป็นผู้จัดการวง</span>
               </button>
             </form>
           </div>
         </div>
       )}
 
-      {/* Modal ยืนยันออกจากวง */}
+      {/* หน้าต่างยืนยันออกจากวง */}
       {isLeaveModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">

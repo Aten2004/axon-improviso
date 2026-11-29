@@ -25,6 +25,13 @@ interface SmartHighlightsModalProps {
   onClose: () => void;
 }
 
+const FILTER_TABS: { key: 'All' | 'Tempo' | 'Precision' | 'Key'; label: string }[] = [
+  { key: 'All', label: 'ทั้งหมด' },
+  { key: 'Tempo', label: 'จังหวะ' },
+  { key: 'Precision', label: 'ความแม่นยำ' },
+  { key: 'Key', label: 'คีย์เสียง' },
+];
+
 export default function SmartHighlightsModal({
   session,
   highlights,
@@ -48,24 +55,40 @@ export default function SmartHighlightsModal({
   };
 
   const formatErrorLabel = (errType: string) => {
-    if (errType === 'Key') return 'คีย์ / ระดับเสียง (Key)';
-    if (errType === 'Tempo') return 'จังหวะเร่ง-ช้า (Tempo)';
-    return 'ความแม่นยำการเข้าท่อน (Precision)';
+    if (errType === 'Key') return 'คีย์ / ระดับเสียง';
+    if (errType === 'Tempo') return 'จังหวะเร่ง-ช้า';
+    return 'ความแม่นยำการเข้าท่อน';
   };
 
   const filteredHighlights = highlights.filter((h) => {
     if (activeFilter === 'All') return true;
-    if (activeFilter === 'Tempo') return h.error_type.includes('จังหวะ') || h.error_type.includes('Tempo') || h.error_type.includes('คร่อม');
-    if (activeFilter === 'Precision') return h.error_type.includes('คลาดเคลื่อน') || h.error_type.includes('Precision') || h.error_type.includes('Onset');
-    if (activeFilter === 'Key') return h.error_type.includes('คีย์') || h.error_type.includes('Key') || h.error_type.includes('ระดับเสียง');
+    if (activeFilter === 'Tempo')
+      return (
+        h.error_type.includes('จังหวะ') ||
+        h.error_type.includes('Tempo') ||
+        h.error_type.includes('คร่อม')
+      );
+    if (activeFilter === 'Precision')
+      return (
+        h.error_type.includes('คลาดเคลื่อน') ||
+        h.error_type.includes('Precision') ||
+        h.error_type.includes('Onset')
+      );
+    if (activeFilter === 'Key')
+      return (
+        h.error_type.includes('คีย์') ||
+        h.error_type.includes('Key') ||
+        h.error_type.includes('ระดับเสียง')
+      );
     return true;
   });
 
   const handleShareTimestamps = async () => {
     const lines = [
-      `🎸 จุดแก้ไขการซ้อม: ${session.title} (${filteredHighlights.length} จุด)`,
+      `จุดแก้ไขการซ้อม: ${session.title} (${filteredHighlights.length} จุด)`,
       ...filteredHighlights.map(
-        (h, i) => `${i + 1}. [${h.timestamp_str}] ${formatErrorLabel(h.error_type)} - ${h.description}`
+        (h, i) =>
+          `${i + 1}. [${h.timestamp_str}] ${formatErrorLabel(h.error_type)} - ${h.description}`
       ),
     ];
     const shareText = lines.join('\n');
@@ -75,7 +98,7 @@ export default function SmartHighlightsModal({
         await navigator.share({ title: session.title, text: shareText });
         return;
       } catch {
-        // Fallback ไป Copy
+        // ข้ามไปคัดลอกข้อความแทน
       }
     }
 
@@ -84,18 +107,17 @@ export default function SmartHighlightsModal({
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch {
-      // Ignore clipboard error
+      // ไม่รองรับคลิปบอร์ด
     }
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="w-full max-w-lg bg-[#0e1626] border border-slate-800 rounded-t-3xl sm:rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto">
-        
-        {/* Header Bar */}
+        {/* แถบหัวข้อ */}
         <div className="flex justify-between items-center mb-3">
           <div>
-            <h3 className="text-sm sm:text-base font-bold text-white">Smart Highlights</h3>
+            <h3 className="text-sm sm:text-base font-bold text-white">ไฮไลต์จุดสำคัญการซ้อม</h3>
             <span className="text-[11px] text-slate-400 font-mono">เซสชัน: {session.title}</span>
           </div>
           <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
@@ -103,7 +125,7 @@ export default function SmartHighlightsModal({
           </button>
         </div>
 
-        {/* กล่อง Media Player */}
+        {/* กล่องเล่นสื่อ */}
         <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
           {session.media_url ? (
             session.media_type === 'video' ? (
@@ -134,16 +156,18 @@ export default function SmartHighlightsModal({
 
         {/* แท็บกรองประเภทข้อผิดพลาด */}
         <div className="flex bg-slate-900/80 p-1 rounded-xl border border-slate-800 text-[11px] my-3">
-          {(['All', 'Tempo', 'Precision', 'Key'] as const).map((tab) => (
+          {FILTER_TABS.map((tab) => (
             <button
-              key={tab}
+              key={tab.key}
               type="button"
-              onClick={() => setActiveFilter(tab)}
+              onClick={() => setActiveFilter(tab.key)}
               className={`flex-1 py-1 rounded-lg font-medium transition ${
-                activeFilter === tab ? 'bg-slate-800 text-white font-semibold' : 'text-slate-400 hover:text-slate-200'
+                activeFilter === tab.key
+                  ? 'bg-slate-800 text-white font-semibold'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              {tab}
+              {tab.label}
             </button>
           ))}
         </div>
@@ -171,7 +195,9 @@ export default function SmartHighlightsModal({
                   {item.timestamp_str}
                 </span>
                 <div className="flex-1">
-                  <span className="font-semibold block text-slate-200">{formatErrorLabel(item.error_type)}</span>
+                  <span className="font-semibold block text-slate-200">
+                    {formatErrorLabel(item.error_type)}
+                  </span>
                   <span className="text-slate-400 text-[11px] leading-snug">{item.description}</span>
                 </div>
               </div>
@@ -179,7 +205,7 @@ export default function SmartHighlightsModal({
           )}
         </div>
 
-        {/* แถบปุ่ม Action */}
+        {/* แถบปุ่มคำสั่ง */}
         <div className="flex space-x-2 pt-2 border-t border-slate-800">
           <button
             type="button"
@@ -194,11 +220,11 @@ export default function SmartHighlightsModal({
             ) : (
               <>
                 <Share2 className="w-3.5 h-3.5" />
-                <span>Share Timestamp</span>
+                <span>แชร์ช่วงเวลาจุดแก้ไข</span>
               </>
             )}
           </button>
-          
+
           <button
             type="button"
             onClick={() => {
@@ -211,7 +237,6 @@ export default function SmartHighlightsModal({
             <span>ซ้อมใหม่อีกรอบ</span>
           </button>
         </div>
-
       </div>
     </div>
   );

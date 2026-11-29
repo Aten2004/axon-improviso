@@ -38,6 +38,7 @@ import {
   Search,
   Disc3,
   Radio,
+  Clock,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -109,13 +110,81 @@ interface MemberOption {
   role?: string;
 }
 
+interface ManagerCommentItem {
+  id: string;
+  author_name: string;
+  author_id?: string;
+  text: string;
+  created_at: string;
+}
+
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+const formatKeyThai = (rawKey?: string | null) => {
+  if (!rawKey) return '-';
+  const norm = normalizeKeyId(rawKey);
+  return norm.replace(' Major', ' เมเจอร์').replace(' Minor', ' ไมเนอร์');
+};
+
+function parseManagerComments(rawNote: string | null | undefined): ManagerCommentItem[] {
+  if (!rawNote || !rawNote.trim()) return [];
+  const trimmed = rawNote.trim();
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        return parsed
+          .filter((item) => item && typeof item.text === 'string' && item.text.trim() !== '')
+          .map((item, index) => ({
+            id: String(item.id || `comment-${index}`),
+            author_name: String(item.author_name || 'ผู้จัดการวง'),
+            author_id: item.author_id ? String(item.author_id) : undefined,
+            text: String(item.text).trim(),
+            created_at: String(item.created_at || ''),
+          }))
+          .sort((a, b) => {
+            const timeA = a.created_at ? new Date(a.created_at).getTime() : 0;
+            const timeB = b.created_at ? new Date(b.created_at).getTime() : 0;
+            return timeB - timeA;
+          });
+      }
+    } catch {
+      // กรณีไม่ใช่รูปแบบ JSON ให้แสดงเป็นข้อความเดิม
+    }
+  }
+
+  return [
+    {
+      id: 'legacy-note',
+      author_name: 'ผู้จัดการวง',
+      text: trimmed,
+      created_at: '',
+    },
+  ];
+}
+
+function formatCommentTimestamp(isoString: string): string {
+  if (!isoString) return 'บันทึกก่อนหน้า';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return 'บันทึกก่อนหน้า';
+  const datePart = date.toLocaleDateString('th-TH', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  });
+  const timePart = date.toLocaleTimeString('th-TH', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  return `${datePart} เวลา ${timePart} น.`;
+}
 
 function getCategoryMeta(errorType: string) {
   if (errorType === 'Key') {
     return {
-      shortLabel: 'คีย์ / โน้ต',
-      label: 'คีย์ / ระดับเสียง (Key)',
+      shortLabel: 'คีย์และโน้ต',
+      label: 'คีย์และระดับเสียง',
       badgeClass: 'bg-purple-950/90 text-purple-300 border-purple-700/80',
       dotColor: 'bg-purple-400',
     };
@@ -123,17 +192,26 @@ function getCategoryMeta(errorType: string) {
   if (errorType === 'Tempo') {
     return {
       shortLabel: 'จังหวะ',
-      label: 'จังหวะเร่ง-ช้า (Tempo)',
+      label: 'จังหวะเร่งหรือช้า',
       badgeClass: 'bg-amber-950/90 text-amber-300 border-amber-700/80',
       dotColor: 'bg-amber-400',
     };
   }
   return {
     shortLabel: 'เข้าท่อน',
-    label: 'ความแม่นยำการเข้าท่อน (Precision)',
+    label: 'ความแม่นยำการเข้าท่อน',
     badgeClass: 'bg-sky-950/90 text-sky-300 border-sky-700/80',
     dotColor: 'bg-sky-400',
   };
+}
+
+function cleanEnglishLabels(text: string): string {
+  return text
+    .replace(/\s*\((?:Harmonic|Percussive|Vocal Mid|Backing Side|Kick Low|Hi-Hat High|Harmonic \/ Vocal Mid)\)/gi, '')
+    .replace(/\bMajor\b/g, 'เมเจอร์')
+    .replace(/\bMinor\b/g, 'ไมเนอร์')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 function parseHighlightDisplay(
@@ -158,23 +236,25 @@ function parseHighlightDisplay(
     raw = raw.slice(bracketMatch[0].length);
   }
 
-  // Fallback กรณีคลิปเก่าที่ยังไม่ได้แท็กย่านเสียง
+  // ค่าเริ่มต้นกรณียังไม่ได้แท็กย่านเสียง
   if (!frequencyBand) {
     if (item.error_type === 'Key') {
-      frequencyBand = 'ย่านเสียงกลาง/คอร์ด-ทำนอง (Harmonic / Vocal Mid)';
+      frequencyBand = 'ย่านเสียงกลาง คอร์ดและทำนอง';
     } else if (item.error_type === 'Tempo') {
-      frequencyBand = 'ย่านเสียงกลอง/จังหวะรวม (Percussive)';
+      frequencyBand = 'ย่านเสียงกลองและจังหวะรวม';
     } else {
-      frequencyBand = 'ย่านเสียงจังหวะ/เครื่องดนตรีหลัก';
+      frequencyBand = 'ย่านเสียงจังหวะและเครื่องดนตรีหลัก';
     }
+  } else {
+    frequencyBand = cleanEnglishLabels(frequencyBand);
   }
 
-  // ลบตัวเลข % ออกจากข้อความที่แสดงบนหน้าเว็บ (เก็บไว้แสดงละเอียดตอนโหลด CSV แทน)
-  const cleanText = raw
-    .replace(/\s*\([^)]*%\s*[^)]*\)/g, '')
-    .replace(/\b\d+(\.\d+)?%/g, '')
-    .replace(/\s{2,}/g, ' ')
-    .trim();
+  // ลบตัวเลข % ออกจากข้อความที่แสดงบนหน้าเว็บ (เก็บไว้แสดงละเอียดตอนดาวน์โหลดรายงานแทน)
+  const cleanText = cleanEnglishLabels(
+    raw
+      .replace(/\s*\([^)]*%\s*[^)]*\)/g, '')
+      .replace(/\b\d+(\.\d+)?%/g, '')
+  );
 
   return { frequencyBand, cleanText, detail: matchedDetail };
 }
@@ -213,7 +293,7 @@ function PracticeStackContent() {
   const [activeErrorTab, setActiveErrorTab] = useState<'All' | 'Tempo' | 'Precision' | 'Key'>('All');
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
 
-  // สถานะเครื่องเล่นสื่อแบบฝังในหน้า (YouTube-style Video / Studio Audio Player)
+  // สถานะเครื่องเล่นสื่อแบบฝังในหน้า
   const playerRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -268,7 +348,7 @@ function PracticeStackContent() {
     if (urlMemberId) setSelectedMemberId(urlMemberId);
   }, [urlMemberId]);
 
-  // ดึง User ID ปัจจุบัน + รายชื่อสมาชิกวง (รองรับหลายวงและรวมผู้จัดการด้วย)
+  // ดึงรหัสผู้ใช้งานปัจจุบัน และรายชื่อสมาชิกวง
   useEffect(() => {
     const initUserAndMembers = async () => {
       const {
@@ -321,7 +401,7 @@ function PracticeStackContent() {
     if (!roleLoading) initUserAndMembers();
   }, [isManager, bandId, urlMemberId, roleLoading]);
 
-  // บันทึกรหัสเพลงล่าสุดที่เปิดดูไว้ใน localStorage
+  // บันทึกรหัสเพลงล่าสุดที่เปิดดูไว้ในเครื่อง
   const selectSessionAndRemember = useCallback(
     (session: PracticeSession | null) => {
       setSelectedSession(session);
@@ -334,14 +414,14 @@ function PracticeStackContent() {
         try {
           localStorage.setItem(key, session.id);
         } catch {
-          // ignore storage quota errors
+          // ข้ามข้อผิดพลาดพื้นที่จัดเก็บเต็ม
         }
       }
     },
     [currentUserId, bandId, isManager, selectedMemberId]
   );
 
-  // ดึงรายการคลิปซ้อมที่ผูกกับ (ผู้ใช้ + วงปัจจุบัน) + คลิปซ้อมรวมวงของวงนี้
+  // ดึงรายการคลิปซ้อมที่ผูกกับผู้ใช้และวงปัจจุบัน
   const fetchSessions = useCallback(
     async (keepSelection = true) => {
       if (!keepSelection) setLoading(true);
@@ -357,14 +437,12 @@ function PracticeStackContent() {
         let query = supabase.from('practice_sessions').select('*');
 
         if (bandId) {
-          // แสดงเฉพาะคลิปของสมาชิกที่เลือกในวงนี้ + คลิปซ้อมรวมวงของวงนี้ (คลิปวงเก่าจะไม่ตามมา)
           query = query
             .eq('band_id', bandId)
             .or(
               `user_id.eq.${targetMemberId},session_scope.eq.band,is_band_rehearsal.eq.true`
             );
         } else {
-          // โหมดซ้อมเดี่ยว (ไม่มีสังกัดวง)
           query = query.eq('user_id', user.id).is('band_id', null);
         }
 
@@ -374,7 +452,7 @@ function PracticeStackContent() {
         const sessionList: PracticeSession[] = data || [];
         setSessions(sessionList);
 
-        // ดึงชื่อเพลงต้นฉบับที่อ้างอิง (song_id) มาแสดง
+        // ดึงชื่อเพลงต้นฉบับที่อ้างอิงมาแสดง
         const songIds = Array.from(
           new Set(sessionList.map((s) => s.song_id).filter(Boolean) as string[])
         );
@@ -396,7 +474,6 @@ function PracticeStackContent() {
         }
 
         if (sessionList.length > 0) {
-          // ลำดับความสำคัญ: 1) urlSessionId 2) ที่เปิดค้างอยู่ 3) ล่าสุดที่เคยเปิดใน localStorage 4) คลิปล่าสุด
           if (urlSessionId && !keepSelection) {
             const matched = sessionList.find((s) => s.id === urlSessionId);
             if (matched) {
@@ -509,7 +586,7 @@ function PracticeStackContent() {
     fetchHighlights();
   }, [selectedSession?.id, selectedSession?.status]);
 
-  // รีเซ็ตสถานะ Player เมื่อเปลี่ยนรอบซ้อม
+  // รีเซ็ตสถานะตัวเล่นสื่อเมื่อเปลี่ยนรอบซ้อม
   useEffect(() => {
     setManagerNoteInput('');
     setIsPlaying(false);
@@ -528,14 +605,14 @@ function PracticeStackContent() {
     }
   }, [selectedSession?.id]);
 
-  // ซิงก์ความเร็วเล่นกับ Player เสมอ
+  // ซิงก์ความเร็วเล่นกับตัวเล่นสื่อเสมอ
   useEffect(() => {
     if (playerRef.current) {
       playerRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
 
-  // ควบคุม Media Player (สไตล์ YouTube Timestamp — เล่น/หยุดได้ปกติ)
+  // ควบคุมตัวเล่นสื่อ
   const togglePlayPause = async () => {
     const el = playerRef.current;
     if (!el) return;
@@ -555,14 +632,13 @@ function PracticeStackContent() {
     const el = playerRef.current;
     if (!el) return;
 
-    // ถ้ากดซ้ำที่การ์ดเดิมที่กำลังเล่นอยู่ ให้สลับหยุด/เล่นเหมือนปุ่มควบคุมปกติ
     if (highlightId && activeHighlightId === highlightId && !el.paused) {
       el.pause();
       return;
     }
 
     if (highlightId) setActiveHighlightId(highlightId);
-    const target = Math.max(0, sec - 1); // ถอยก่อนจุดผิด 1 วินาทีเพื่อให้ฟังทัน
+    const target = Math.max(0, sec - 1);
 
     try {
       el.currentTime = target;
@@ -640,6 +716,8 @@ function PracticeStackContent() {
     playerRef.current.load();
   };
 
+  const parsedComments = parseManagerComments(selectedSession?.manager_note);
+
   // สร้างข้อความสรุปจุดแก้ไขทั้งหมดของเพลงที่เลือก
   const buildErrorSummaryText = () => {
     if (!selectedSession) return '';
@@ -657,21 +735,21 @@ function PracticeStackContent() {
         ? `${Number(selectedSession.bpm_stability).toFixed(1)}%`
         : 'รอประมวลผล';
     const tel = selectedSession.warping_path_json;
-    const detectedKey = tel?.detected_key || normalizeKeyId(selectedSession.key_signature);
-    const refKey = tel?.reference_key || normalizeKeyId(selectedSession.key_signature);
+    const detectedKey = formatKeyThai(tel?.detected_key || selectedSession.key_signature);
+    const refKey = formatKeyThai(tel?.reference_key || selectedSession.key_signature);
     const keyStatus =
       tel?.key_match === false
-        ? `ไม่ตรงต้นฉบับ (เล่น ${detectedKey} / ต้นฉบับ ${refKey})`
+        ? `ไม่ตรงต้นฉบับ (เล่นคีย์ ${detectedKey} / ต้นฉบับ ${refKey})`
         : `ตรงตามคีย์ (${detectedKey})`;
 
     const lines: string[] = [
-      `🎸 สรุปผลวิเคราะห์การซ้อม A.X.O.N. Improviso`,
+      `สรุปผลวิเคราะห์การซ้อมดนตรี`,
       `• รอบซ้อม: ${songTitle} (${dateStr})`,
       `• เพลงต้นฉบับที่เทียบ: ${refSong ? `${refSong.title} - ${refSong.artist}` : 'ซ้อมอิสระ'}`,
-      `• ความแม่นยำรวม: ${accStr} | ความนิ่งจังหวะ: ${stabStr} (BPM: ${selectedSession.bpm})`,
+      `• ความแม่นยำรวม: ${accStr} | ความนิ่งจังหวะ: ${stabStr} (ความเร็ว ${selectedSession.bpm} จังหวะ/นาที)`,
       `• คีย์เพลง: ${keyStatus}`,
       ``,
-      `📌 จุดที่ควรแก้ไขทั้งหมด (${highlights.length} รายการ):`,
+      `จุดที่ควรแก้ไขทั้งหมด (${highlights.length} รายการ):`,
     ];
 
     if (highlights.length === 0) {
@@ -686,8 +764,12 @@ function PracticeStackContent() {
       });
     }
 
-    if (selectedSession.manager_note) {
-      lines.push(``, `💬 คำแนะนำจากผู้จัดการวง: ${selectedSession.manager_note}`);
+    if (parsedComments.length > 0) {
+      lines.push(``, `คำแนะนำจากผู้จัดการวง (${parsedComments.length} รายการ):`);
+      parsedComments.forEach((c, idx) => {
+        const timeInfo = c.created_at ? ` (${formatCommentTimestamp(c.created_at)})` : '';
+        lines.push(`${idx + 1}. ${c.author_name}${timeInfo}: ${c.text}`);
+      });
     }
 
     return lines.join('\n');
@@ -712,18 +794,18 @@ function PracticeStackContent() {
     if (typeof navigator !== 'undefined' && navigator.share) {
       try {
         await navigator.share({
-          title: `จุดแก้ไขการซ้อม: ${selectedSession.title || 'A.X.O.N.'}`,
+          title: `จุดแก้ไขการซ้อม: ${selectedSession.title || 'รอบซ้อมดนตรี'}`,
           text,
         });
         return;
       } catch {
-        // Fallback Copy
+        // กรณีแชร์ไม่สำเร็จให้คัดลอกข้อความแทน
       }
     }
     await handleCopyErrorSummary();
   };
 
-  // ดาวน์โหลด CSV แบบละเอียด (แสดงค่า % ความรุนแรง, ความคลาดเคลื่อน ms, ความสอดคล้องโน้ต %, ย่านเสียง ครบถ้วน)
+  // ดาวน์โหลดรายงานแบบละเอียด
   const handleDownloadErrorsCsv = () => {
     if (!selectedSession) return;
     const escapeCsv = (val: unknown) =>
@@ -735,27 +817,35 @@ function PracticeStackContent() {
     const accVal = selectedSession.accuracy_score ?? selectedSession.accuracy ?? '';
     const stabVal = selectedSession.bpm_stability ?? '';
     const tel = selectedSession.warping_path_json;
-    const detectedKey = tel?.detected_key || normalizeKeyId(selectedSession.key_signature);
-    const refKey = tel?.reference_key || normalizeKeyId(selectedSession.key_signature);
-    const managerNote = selectedSession.manager_note || '';
+    const detectedKey = formatKeyThai(tel?.detected_key || selectedSession.key_signature);
+    const refKey = formatKeyThai(tel?.reference_key || selectedSession.key_signature);
+    const combinedComments =
+      parsedComments.length > 0
+        ? parsedComments
+            .map(
+              (c) =>
+                `[${c.author_name}${c.created_at ? ` - ${formatCommentTimestamp(c.created_at)}` : ''}]: ${c.text}`
+            )
+            .join(' | ')
+        : '';
 
     const headers = [
       'ลำดับ',
       'ชื่อรอบซ้อม',
       'เพลงต้นฉบับที่เทียบ',
       'วันที่ซ้อม',
-      'BPM เป้าหมาย',
+      'ความเร็วเป้าหมาย (จังหวะ/นาที)',
       'คีย์อ้างอิง',
       'คีย์ที่ตรวจพบ',
       'ความแม่นยำรวม (%)',
       'ความนิ่งจังหวะ (%)',
-      'ช่วงเวลา (Timestamp)',
-      'วินาทีที่ (Seconds)',
+      'ช่วงเวลา',
+      'วินาทีที่',
       'หมวดหมู่ข้อผิดพลาด',
       'ย่านเสียงที่วิเคราะห์',
       'ความรุนแรงข้อผิดพลาด (%)',
-      'ความคลาดเคลื่อนจังหวะ (ms)',
-      'ความสอดคล้องโน้ต/คอร์ด (%)',
+      'ความคลาดเคลื่อนจังหวะ (มิลลิวินาที)',
+      'ความสอดคล้องโน้ตและคอร์ด (%)',
       'รายละเอียดจุดแก้ไข',
       'คำแนะนำผู้จัดการวง',
     ];
@@ -765,6 +855,7 @@ function PracticeStackContent() {
         ? highlights.map((h, idx) => {
             const parsed = parseHighlightDisplay(h, tel?.highlight_details);
             const det = parsed.detail;
+            const meta = getCategoryMeta(h.error_type);
             return [
               idx + 1,
               songTitle,
@@ -777,13 +868,13 @@ function PracticeStackContent() {
               stabVal,
               h.timestamp_str,
               h.timestamp_seconds,
-              h.error_type,
+              meta.label,
               parsed.frequencyBand,
               det?.severity_pct != null ? `${det.severity_pct}%` : '-',
-              det?.avg_dev_ms != null ? `${det.avg_dev_ms} ms` : '-',
+              det?.avg_dev_ms != null ? `${det.avg_dev_ms} มิลลิวินาที` : '-',
               det?.harm_sim_pct != null ? `${det.harm_sim_pct}%` : '-',
-              h.description,
-              managerNote,
+              cleanEnglishLabels(h.description),
+              combinedComments,
             ];
           })
         : [
@@ -799,13 +890,13 @@ function PracticeStackContent() {
               stabVal,
               '00:00',
               0,
-              'Pass',
+              'ผ่านเกณฑ์',
               '-',
               '0%',
-              '0 ms',
+              '0 มิลลิวินาที',
               '100%',
               'ไม่พบจุดบกพร่อง',
-              managerNote,
+              combinedComments,
             ],
           ];
 
@@ -816,13 +907,13 @@ function PracticeStackContent() {
     const link = document.createElement('a');
     const safeFileName = songTitle.replace(/[\\/:*?"<>|]/g, '_').trim() || 'session';
     link.href = url;
-    link.setAttribute('download', `AXON_DetailedReport_${safeFileName}.csv`);
+    link.setAttribute('download', `รายงานการซ้อม_${safeFileName}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
     URL.revokeObjectURL(url);
 
-    showToast(`ดาวน์โหลดรายงาน CSV แบบละเอียด (${highlights.length} จุดแก้ไข) แล้ว`, 'success');
+    showToast(`ดาวน์โหลดรายงานแบบละเอียด (${highlights.length} จุดแก้ไข) แล้ว`, 'success');
   };
 
   const handleReanalyzeSession = async () => {
@@ -845,6 +936,7 @@ function PracticeStackContent() {
     }
   };
 
+  // บันทึกคำแนะนำใหม่โดยเก็บประวัติคอมเมนต์เก่าทั้งหมดไว้ครบถ้วน
   const handleSaveManagerNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSession?.id || !managerNoteInput.trim()) return;
@@ -852,16 +944,35 @@ function PracticeStackContent() {
     setSavingNote(true);
     try {
       const cleanNote = managerNoteInput.trim();
+      const existingComments = parseManagerComments(selectedSession.manager_note);
+
+      const newComment: ManagerCommentItem = {
+        id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        author_name: (userName || '').trim() || 'ผู้จัดการวง',
+        author_id: currentUserId || undefined,
+        text: cleanNote,
+        created_at: new Date().toISOString(),
+      };
+
+      const updatedComments = [newComment, ...existingComments];
+      const serializedComments = JSON.stringify(updatedComments);
+
       const { data, error } = await supabase
         .from('practice_sessions')
-        .update({ manager_note: cleanNote })
+        .update({ manager_note: serializedComments })
         .eq('id', selectedSession.id)
         .select();
 
       if (error) throw error;
-      if (!data || data.length === 0) throw new Error('ไม่สามารถบันทึกได้เนื่องจากสิทธิ์ RLS');
+      if (!data || data.length === 0) throw new Error('ไม่สามารถบันทึกได้เนื่องจากสิทธิ์การเข้าถึง');
 
-      setSelectedSession((prev) => (prev ? { ...prev, manager_note: cleanNote } : null));
+      setSelectedSession((prev) => (prev ? { ...prev, manager_note: serializedComments } : null));
+      setSessions((prev) =>
+        prev.map((s) =>
+          s.id === selectedSession.id ? { ...s, manager_note: serializedComments } : s
+        )
+      );
+
       setManagerNoteInput('');
       setIsNoteUpdated(true);
       setTimeout(() => setIsNoteUpdated(false), 2000);
@@ -873,7 +984,32 @@ function PracticeStackContent() {
     }
   };
 
-  // ลบรอบซ้อมได้เฉพาะเจ้าของคลิปหรือผู้จัดการวง (+ แจ้งเตือนเมื่อผู้จัดการลบคลิป)
+  // ลบคำแนะนำเฉพาะรายการสำหรับผู้จัดการวง
+  const handleDeleteComment = async (commentId: string) => {
+    if (!selectedSession?.id || !isManager) return;
+    try {
+      const existingComments = parseManagerComments(selectedSession.manager_note);
+      const remaining = existingComments.filter((c) => c.id !== commentId);
+      const nextValue = remaining.length > 0 ? JSON.stringify(remaining) : null;
+
+      const { error } = await supabase
+        .from('practice_sessions')
+        .update({ manager_note: nextValue })
+        .eq('id', selectedSession.id);
+
+      if (error) throw error;
+
+      setSelectedSession((prev) => (prev ? { ...prev, manager_note: nextValue } : null));
+      setSessions((prev) =>
+        prev.map((s) => (s.id === selectedSession.id ? { ...s, manager_note: nextValue } : s))
+      );
+      showToast('ลบคำแนะนำรายการนี้แล้ว', 'success');
+    } catch (err: any) {
+      showToast(`ลบคำแนะนำไม่สำเร็จ: ${err.message}`, 'error');
+    }
+  };
+
+  // ลบรอบซ้อมได้เฉพาะเจ้าของคลิปหรือผู้จัดการวง
   const handleConfirmDelete = async () => {
     if (!deletingSession) return;
     setIsDeleting(true);
@@ -887,7 +1023,7 @@ function PracticeStackContent() {
             await supabase.storage.from('practice-recordings').remove([storagePath]);
           }
         } catch {
-          // Ignore storage error
+          // ข้ามข้อผิดพลาดพื้นที่จัดเก็บ
         }
       }
 
@@ -898,7 +1034,7 @@ function PracticeStackContent() {
         .eq('id', deletingSession.id);
       if (error) throw error;
 
-      // หากผู้จัดการลบคลิปของสมาชิกหรือคลิปซ้อมรวมวง ให้แจ้งเตือนเจ้าของคลิป/สมาชิกในวง
+      // หากผู้จัดการลบคลิปของสมาชิกหรือคลิปซ้อมรวมวง ให้แจ้งเตือนเจ้าของคลิปหรือสมาชิกในวง
       if (isManager && currentUserId && bandId) {
         const clipTitle = deletingSession.title || deletingSession.session_title || 'รอบซ้อม';
         const isBandClip =
@@ -921,7 +1057,7 @@ function PracticeStackContent() {
                 recipient_user_id: uid,
                 target_role: 'all',
                 type: 'practice_deleted',
-                title: 'ผู้จัดการลบคลิปซ้อมรวมวง',
+                title: 'ผู้จัดการวงลบคลิปซ้อมรวมวง',
                 message: `ผู้จัดการวงได้ลบคลิปซ้อมรวมวง "${clipTitle}" ออกจากวง "${bandName || ''}"`,
               }))
             );
@@ -932,7 +1068,7 @@ function PracticeStackContent() {
             recipient_user_id: deletingSession.user_id,
             target_role: 'member',
             type: 'practice_deleted',
-            title: 'ผู้จัดการลบคลิปซ้อม',
+            title: 'ผู้จัดการวงลบคลิปซ้อม',
             message: `ผู้จัดการวงได้ลบคลิปซ้อม "${clipTitle}" ของคุณออกจากระบบ`,
           });
         }
@@ -1020,7 +1156,7 @@ function PracticeStackContent() {
       )}
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
-        {/* 1. Header และตัวค้นหา/เลือกรอบซ้อม (ไม่มีปุ่มรีเฟรชแล้ว) */}
+        {/* 1. ส่วนหัวและตัวค้นหาหรือเลือกรอบซ้อม */}
         <div className="flex flex-col gap-3 pb-4 border-b border-slate-800/80">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
@@ -1029,7 +1165,7 @@ function PracticeStackContent() {
                 {isManager && (
                   <span className="text-[10px] bg-rose-950 border border-rose-800 text-rose-300 px-2 py-0.5 rounded-md font-semibold flex items-center gap-1">
                     <Crown className="w-3 h-3 text-rose-400" />
-                    <span>Manager</span>
+                    <span>ผู้จัดการวง</span>
                   </span>
                 )}
               </div>
@@ -1076,7 +1212,7 @@ function PracticeStackContent() {
             </div>
           </div>
 
-          {/* ช่องค้นหาเพลง + Dropdown เลือกรอบซ้อม */}
+          {/* ช่องค้นหาเพลงและรายการเลือกรอบซ้อม */}
           {sessions.length > 0 && (
             <div className="flex flex-col sm:flex-row gap-2">
               <div className="relative flex-1">
@@ -1135,7 +1271,7 @@ function PracticeStackContent() {
         {loading ? (
           <div className="p-12 text-center flex flex-col items-center justify-center">
             <Loader2 className={`w-7 h-7 ${roleTheme.spinner} animate-spin mb-3`} />
-            <p className="text-xs text-slate-400 font-mono">กำลังโหลดข้อมูลการซ้อม...</p>
+            <p className="text-xs text-slate-400">กำลังโหลดข้อมูลการซ้อม...</p>
           </div>
         ) : !selectedSession ? (
           <div className="p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
@@ -1147,7 +1283,7 @@ function PracticeStackContent() {
           </div>
         ) : (
           <>
-            {/* แถบแสดงชื่อเพลงต้นฉบับที่เทียบ + ป้ายซ้อมรวมวง */}
+            {/* แถบแสดงชื่อเพลงต้นฉบับที่เทียบและป้ายซ้อมรวมวง */}
             <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-[#0f1422] border border-slate-800/90">
               <div className="flex items-center space-x-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
@@ -1165,8 +1301,8 @@ function PracticeStackContent() {
 
               <div className="flex items-center gap-2">
                 {referenceSong && (
-                  <span className="text-[11px] font-mono px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
-                    {referenceSong.bpm} BPM • {normalizeKeyId(referenceSong.key_signature)}
+                  <span className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
+                    {referenceSong.bpm} จังหวะ/นาที • คีย์ {formatKeyThai(referenceSong.key_signature)}
                   </span>
                 )}
                 {isBandRehearsalClip && (
@@ -1192,7 +1328,7 @@ function PracticeStackContent() {
               </div>
             )}
 
-            {/* 2. ตัวเล่นคลิปซ้อมแบบฝังในหน้า (รองรับคลิปแนวตั้งไม่ล้นจอ + Timestamp สไตล์ YouTube) */}
+            {/* 2. ตัวเล่นคลิปซ้อมแบบฝังในหน้า */}
             <div className="bg-[#0d1322] border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
               {!selectedSession.media_url ? (
                 <div className="p-8 text-center text-xs text-slate-500 flex flex-col items-center">
@@ -1200,7 +1336,7 @@ function PracticeStackContent() {
                   <span>ไม่พบไฟล์เสียงหรือวิดีโอที่บันทึกไว้ในรอบซ้อมนี้</span>
                 </div>
               ) : isVideoMedia(selectedSession) ? (
-                /* --- โหมดวิดีโอสไตล์ YouTube (จำกัดความสูงไม่ให้คลิปแนวตั้งล้นจอ) --- */
+                /* โหมดวิดีโอ */
                 <div className="flex flex-col">
                   <div className="relative w-full bg-black flex items-center justify-center max-h-[60vh] overflow-hidden group">
                     <video
@@ -1231,7 +1367,7 @@ function PracticeStackContent() {
                       className="max-h-[60vh] w-full object-contain cursor-pointer"
                     />
 
-                    {/* ปุ่ม Play กลางจอสไตล์ YouTube */}
+                    {/* ปุ่มเล่นกลางจอ */}
                     {!isPlaying && !mediaError && (
                       <button
                         type="button"
@@ -1261,7 +1397,7 @@ function PracticeStackContent() {
                     )}
                   </div>
 
-                  {/* แถบควบคุมใต้จอวิดีโอสไตล์ YouTube พร้อมจุดมาร์กเกอร์ Error */}
+                  {/* แถบควบคุมใต้จอวิดีโอพร้อมจุดมาร์กเกอร์จุดแก้ไข */}
                   <div className="p-3 sm:p-4 bg-[#0b101d] space-y-2.5">
                     <div
                       className="relative w-full h-2.5 bg-slate-800 rounded-full cursor-pointer group"
@@ -1280,7 +1416,7 @@ function PracticeStackContent() {
                           return (
                             <span
                               key={h.id}
-                              title={`${h.timestamp_str} - ${h.error_type}`}
+                              title={`${h.timestamp_str} - ${getCategoryMeta(h.error_type).shortLabel}`}
                               style={{ left: `${leftPct}%` }}
                               className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-2.5 h-2.5 rounded-full bg-amber-400 ring-2 ring-slate-950"
                             />
@@ -1337,17 +1473,17 @@ function PracticeStackContent() {
                       <div className="flex items-center space-x-2">
                         <span className="hidden sm:inline-flex items-center gap-1 text-[10px] text-slate-400 bg-slate-900 px-2 py-1 rounded-md border border-slate-800">
                           <Film className="w-3 h-3 text-rose-400" />
-                          <span>Video Mode</span>
+                          <span>โหมดวิดีโอ</span>
                         </span>
                         <select
                           value={playbackRate}
                           onChange={(e) => handleSpeedChange(parseFloat(e.target.value))}
-                          className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 font-mono text-[11px] text-slate-200 focus:outline-none cursor-pointer"
+                          className="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-[11px] text-slate-200 focus:outline-none cursor-pointer"
                           title="เลือกความเร็วในการเล่น"
                         >
                           {PLAYBACK_RATES.map((r) => (
                             <option key={r} value={r} className="bg-[#0f1422]">
-                              {r.toFixed(2)}x
+                              {r.toFixed(2)} เท่า
                             </option>
                           ))}
                         </select>
@@ -1364,7 +1500,7 @@ function PracticeStackContent() {
                   </div>
                 </div>
               ) : (
-                /* --- โหมดไฟล์เสียงสไตล์ Studio Audio Player --- */
+                /* โหมดไฟล์เสียง */
                 <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0f172a] via-[#11192e] to-[#0f172a]">
                   <audio
                     ref={playerRef as React.RefObject<HTMLAudioElement>}
@@ -1427,25 +1563,25 @@ function PracticeStackContent() {
                         className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 flex items-center gap-1"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
-                        <span>-5s</span>
+                        <span>-5 วิ</span>
                       </button>
                       <button
                         type="button"
                         onClick={() => skipSeconds(5)}
                         className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-300 flex items-center gap-1"
                       >
-                        <span>+5s</span>
+                        <span>+5 วิ</span>
                         <RotateCw className="w-3.5 h-3.5" />
                       </button>
                       <select
                         value={playbackRate}
                         onChange={(e) => handleSpeedChange(parseFloat(e.target.value))}
-                        className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 font-mono text-xs text-slate-200 focus:outline-none cursor-pointer"
+                        className="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 border border-slate-700 text-xs text-slate-200 focus:outline-none cursor-pointer"
                         title="เลือกความเร็วในการเล่น"
                       >
                         {PLAYBACK_RATES.map((r) => (
                           <option key={r} value={r} className="bg-[#0f1422]">
-                            {r.toFixed(2)}x
+                            {r.toFixed(2)} เท่า
                           </option>
                         ))}
                       </select>
@@ -1492,7 +1628,7 @@ function PracticeStackContent() {
 
                       <div className="flex justify-between items-center text-[11px] font-mono text-slate-400">
                         <span>{formatPlayerTime(currentTime)}</span>
-                        <span className="text-[10px] text-amber-400/90">
+                        <span className="text-[10px] font-sans text-amber-400/90">
                           {mediaLoading
                             ? 'กำลังเตรียมไฟล์เสียง...'
                             : highlights.length > 0
@@ -1513,11 +1649,13 @@ function PracticeStackContent() {
                 <Music2 className="w-5 h-5 text-purple-400 shrink-0 mt-0.5" />
                 <div>
                   <h4 className="text-xs font-bold text-purple-200">
-                    คีย์ไม่ตรงต้นฉบับ: เล่นคีย์ {telemetry.detected_key} (ต้นฉบับคือ{' '}
-                    {telemetry.reference_key})
+                    คีย์ไม่ตรงต้นฉบับ: เล่นคีย์ {formatKeyThai(telemetry.detected_key)} (ต้นฉบับคือ{' '}
+                    {formatKeyThai(telemetry.reference_key)})
                   </h4>
                   <p className="text-[11px] text-slate-300 mt-0.5">
-                    {keyHighlight?.description || 'ระดับเสียงหลักไม่ตรงกับคีย์เพลงอ้างอิง'}
+                    {keyHighlight?.description
+                      ? cleanEnglishLabels(keyHighlight.description)
+                      : 'ระดับเสียงหลักไม่ตรงกับคีย์เพลงอ้างอิง'}
                   </p>
                 </div>
               </div>
@@ -1531,25 +1669,25 @@ function PracticeStackContent() {
                   {currentAccuracy !== null ? `${Number(currentAccuracy).toFixed(1)}%` : 'รอผล'}
                 </h3>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
-                  เป้าหมาย {selectedSession.bpm} BPM
+                  เป้าหมาย {selectedSession.bpm} จังหวะ/นาที
                 </span>
               </div>
 
               <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4">
                 <span className="text-[11px] text-slate-400">คีย์ที่ตรวจพบ</span>
                 <h3
-                  className={`text-xl sm:text-2xl font-black font-mono mt-1 ${
+                  className={`text-lg sm:text-xl font-black mt-1 ${
                     telemetry?.key_match === false ? 'text-purple-400' : 'text-emerald-400'
                   }`}
                 >
-                  {telemetry?.detected_key || normalizeKeyId(selectedSession.key_signature)}
+                  {formatKeyThai(telemetry?.detected_key || selectedSession.key_signature)}
                 </h3>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
                   {telemetry?.reference_key
                     ? telemetry.key_match
-                      ? `ตรงคีย์ (${telemetry.reference_key})`
-                      : `ต้นฉบับ ${telemetry.reference_key}`
-                    : `อ้างอิง ${normalizeKeyId(selectedSession.key_signature)}`}
+                      ? `ตรงตามคีย์ (${formatKeyThai(telemetry.reference_key)})`
+                      : `ต้นฉบับ ${formatKeyThai(telemetry.reference_key)}`
+                    : `อ้างอิง ${formatKeyThai(selectedSession.key_signature)}`}
                 </span>
               </div>
 
@@ -1562,7 +1700,7 @@ function PracticeStackContent() {
                 </h3>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
                   {telemetry?.mean_dev_ms != null
-                    ? `คลาดเคลื่อน ~${telemetry.mean_dev_ms} ms`
+                    ? `คลาดเคลื่อนเฉลี่ย ~${telemetry.mean_dev_ms} มิลลิวินาที`
                     : 'ความสม่ำเสมอ'}
                 </span>
               </div>
@@ -1571,7 +1709,7 @@ function PracticeStackContent() {
                 <span className="text-[11px] text-slate-400">จุดที่ควรแก้ไข</span>
                 <h3 className="text-2xl font-black text-amber-400 font-mono mt-1">
                   {highlights.length}{' '}
-                  <span className="text-xs font-normal text-slate-400">จุด</span>
+                  <span className="text-xs font-sans font-normal text-slate-400">จุด</span>
                 </h3>
                 <span className="text-[10px] text-slate-400 mt-0.5 block">
                   กดที่รายการเพื่อกระโดดไปฟังทันที
@@ -1579,7 +1717,7 @@ function PracticeStackContent() {
               </div>
             </div>
 
-            {/* 4. รายการจุดที่ควรแก้ไข (แจ้งย่านเสียง + ไม่แสดง % บนหน้าเว็บ แต่ใส่ละเอียดใน CSV) */}
+            {/* 4. รายการจุดที่ควรแก้ไข */}
             <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
@@ -1587,7 +1725,7 @@ function PracticeStackContent() {
                     จุดที่ควรแก้ไขในรอบนี้ ({filteredHighlights.length} รายการ)
                   </h2>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    แตะที่การ์ดเพื่อกระโดดไปเล่นตรงจุดนั้นทันที (แตะซ้ำเพื่อหยุดเล่น) • ดูตัวเลข % อย่างละเอียดได้ที่ปุ่มโหลด CSV
+                    แตะที่การ์ดเพื่อกระโดดไปเล่นตรงจุดนั้นทันที (แตะซ้ำเพื่อหยุดเล่น) • ดูตัวเลขอย่างละเอียดได้ที่ปุ่มดาวน์โหลดรายงาน
                   </p>
                 </div>
 
@@ -1625,7 +1763,7 @@ function PracticeStackContent() {
                     className="flex items-center space-x-1.5 px-3 py-1.5 bg-emerald-950/80 hover:bg-emerald-900/80 border border-emerald-700/80 rounded-xl text-xs text-emerald-300 font-semibold transition"
                   >
                     <Download className="w-3.5 h-3.5" />
-                    <span>โหลด CSV (ละเอียด)</span>
+                    <span>ดาวน์โหลดรายงาน (ละเอียด)</span>
                   </button>
                 </div>
               </div>
@@ -1705,7 +1843,7 @@ function PracticeStackContent() {
                             </span>
                           </div>
 
-                          {/* ป้ายแสดงย่านเสียงที่ระบบกำลังคอมเมนต์ */}
+                          {/* ป้ายแสดงย่านเสียงที่ระบบกำลังวิเคราะห์ */}
                           <div className="inline-flex items-center space-x-1 text-[10px] text-cyan-300 bg-cyan-950/50 border border-cyan-800/60 px-2 py-0.5 rounded-md">
                             <Radio className="w-3 h-3 shrink-0" />
                             <span>{parsed.frequencyBand}</span>
@@ -1739,7 +1877,7 @@ function PracticeStackContent() {
                     แนวโน้มพัฒนาการความแม่นยำ
                   </h3>
                 </div>
-                <span className="text-[10px] text-slate-400 font-mono">
+                <span className="text-[10px] text-slate-400">
                   {chartSessions.length} รอบล่าสุด
                 </span>
               </div>
@@ -1837,7 +1975,7 @@ function PracticeStackContent() {
                       </svg>
                     </div>
 
-                    <div className="flex justify-between text-[10px] text-slate-500 font-mono pt-2 border-t border-slate-800/60">
+                    <div className="flex justify-between text-[10px] text-slate-500 pt-2 border-t border-slate-800/60">
                       {chartSessions.map((s, idx) => (
                         <span key={s.id}>รอบที่ {idx + 1}</span>
                       ))}
@@ -1853,17 +1991,73 @@ function PracticeStackContent() {
               </div>
             </div>
 
-            {/* 6. คำแนะนำจากผู้จัดการวง */}
-            <div className="bg-[#0f1422] border border-amber-900/50 rounded-2xl p-4 sm:p-5 space-y-3.5">
-              <div className="flex items-start space-x-2.5">
-                <MessageSquare className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
-                <div className="flex-1">
-                  <h4 className="text-xs font-bold text-amber-300">คำแนะนำจากผู้จัดการวง</h4>
-                  <div className="text-xs text-slate-300 mt-2 bg-slate-900/90 p-3.5 rounded-xl border border-slate-800 min-h-[44px] whitespace-pre-line break-words leading-relaxed">
-                    {selectedSession.manager_note || 'ยังไม่มีคำแนะนำสำหรับรอบซ้อมนี้'}
-                  </div>
+            {/* 6. คำแนะนำจากผู้จัดการวง (แสดงรายการทั้งหมดเรียงจากใหม่ไปเก่า พร้อมชื่อผู้ตรวจและวันเวลา) */}
+            <div className="bg-[#0f1422] border border-amber-900/50 rounded-2xl p-4 sm:p-5 space-y-4">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center space-x-2">
+                  <MessageSquare className="w-4 h-4 text-amber-400 shrink-0" />
+                  <h4 className="text-xs sm:text-sm font-bold text-amber-300">
+                    คำแนะนำจากผู้จัดการวง ({parsedComments.length} รายการ)
+                  </h4>
                 </div>
+                {parsedComments.length > 0 && (
+                  <span className="text-[10px] text-slate-400">เรียงจากล่าสุด</span>
+                )}
               </div>
+
+              {parsedComments.length === 0 ? (
+                <div className="text-xs text-slate-400 bg-slate-900/90 p-3.5 rounded-xl border border-slate-800">
+                  ยังไม่มีคำแนะนำสำหรับรอบซ้อมนี้
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {parsedComments.map((comment, idx) => (
+                    <div
+                      key={comment.id}
+                      className={`p-3.5 rounded-xl border transition space-y-2 ${
+                        idx === 0
+                          ? 'bg-amber-950/20 border-amber-800/60'
+                          : 'bg-slate-900/90 border-slate-800'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center space-x-2 min-w-0">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/80 border border-amber-800/70 text-[11px] font-semibold text-amber-300 shrink-0">
+                            <Crown className="w-3 h-3 text-amber-400" />
+                            <span>{comment.author_name}</span>
+                          </span>
+                          {idx === 0 && (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950/80 border border-emerald-800/70 text-emerald-300 font-medium">
+                              ล่าสุด
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center space-x-2 shrink-0">
+                          <span className="text-[10px] text-slate-400 flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-slate-500" />
+                            <span>{formatCommentTimestamp(comment.created_at)}</span>
+                          </span>
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteComment(comment.id)}
+                              className="p-1 text-slate-500 hover:text-rose-400 rounded-md hover:bg-slate-800 transition"
+                              title="ลบคำแนะนำรายการนี้"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <p className="text-xs text-slate-200 whitespace-pre-line break-words leading-relaxed">
+                        {comment.text}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {isManager && (
                 <form
@@ -1882,7 +2076,7 @@ function PracticeStackContent() {
                     {isNoteUpdated ? (
                       <span className="text-[11px] text-emerald-400 flex items-center gap-1.5 font-medium">
                         <Check className="w-3.5 h-3.5" />
-                        <span>บันทึกเรียบร้อย</span>
+                        <span>บันทึกคำแนะนำเรียบร้อย</span>
                       </span>
                     ) : (
                       <div />
@@ -1893,7 +2087,7 @@ function PracticeStackContent() {
                       className="px-4 py-2 bg-amber-600 hover:bg-amber-500 disabled:bg-slate-800 rounded-xl text-xs font-semibold text-white transition flex items-center space-x-1.5 ml-auto"
                     >
                       <Send className="w-3.5 h-3.5" />
-                      <span>{savingNote ? 'กำลังส่ง...' : 'บันทึกคำแนะนำ'}</span>
+                      <span>{savingNote ? 'กำลังส่ง...' : 'ส่งคำแนะนำ'}</span>
                     </button>
                   </div>
                 </form>
@@ -1903,7 +2097,7 @@ function PracticeStackContent() {
         )}
       </main>
 
-      {/* Modal ยืนยันการลบรอบซ้อม */}
+      {/* หน้าต่างยืนยันการลบรอบซ้อม */}
       {deletingSession && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-[#0f1422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">

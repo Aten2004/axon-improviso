@@ -4,12 +4,11 @@ import React, { useState, useEffect } from 'react';
 import { Crown, Users, Music2, Loader2, Sparkles } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
-const INSTRUMENT_OPTIONS = [
+const USER_ROLE_OPTIONS = [
   'กลองชุด (Drums)',
-  'กีตาร์โซโล่ (Lead Guitar)',
-  'กีตาร์คอร์ด (Rhythm Guitar)',
+  'กีตาร์ (Guitar)',
   'เบส (Bass)',
-  'ร้องนำ (Lead Vocal)',
+  'นักร้อง (Vocal)',
   'คีย์บอร์ด (Keyboard)',
   'อื่น ๆ (Extra)',
 ];
@@ -44,14 +43,12 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
         setFullName(metaName);
         setUserAvatar(metaAvatar);
 
-        // ตรวจสอบว่ามีข้อมูล profile หรือยัง
         const { data: profile } = await supabase
           .from('profiles')
           .select('role')
           .eq('id', user.id)
           .maybeSingle();
 
-        // หากยังไม่มี profile หรือยังไม่มี role ให้เปิด Modal Onboarding
         if (!profile || !profile.role) {
           setIsOpen(true);
         }
@@ -77,7 +74,6 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
         if (!bandName.trim()) {
           throw new Error('กรุณาระบุชื่อวงดนตรีของคุณ');
         }
-        // สุ่มรหัสวง AXON-XXXX
         const newInviteCode = `AXON-${Math.floor(1000 + Math.random() * 9000)}`;
         const { data: newBand, error: bandError } = await supabase
           .from('bands')
@@ -107,13 +103,12 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
         }
       }
 
-      // บันทึกลง profiles (เก็บเครื่องดนตรีจริงทั้ง Manager และ Member + active_band_id)
       const { error: profileError } = await supabase
         .from('profiles')
         .upsert(
           {
             id: userId,
-            full_name: fullName.trim() || 'Musician',
+            full_name: fullName.trim() || 'นักดนตรี',
             role: role,
             instrument: selectedInstrument,
             band_id: targetBandId,
@@ -125,7 +120,6 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
 
       if (profileError) throw profileError;
 
-      // บันทึกลงตาราง band_members เพื่อรองรับระบบอยู่หลายวง
       if (targetBandId) {
         await supabase.from('band_members').upsert(
           {
@@ -159,11 +153,11 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
         <div className="text-center mb-5">
           <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-[11px] text-rose-400 mb-2">
             <Sparkles className="w-3.5 h-3.5" />
-            <span>ยินดีต้อนรับสู่ A.X.O.N. Studio</span>
+            <span>ยินดีต้อนรับสู่ห้องซ้อม A.X.O.N.</span>
           </div>
-          <h2 className="text-xl font-bold text-white">เลือกบทบาทการฝึกซ้อมของคุณ</h2>
+          <h2 className="text-xl font-bold text-white">เลือกสถานะการฝึกซ้อมของคุณ</h2>
           <p className="text-xs text-slate-400 mt-1">
-            กรุณากำหนดบทบาทเริ่มต้นเพื่อปรับแต่งระบบให้ตรงกับคุณ
+            กรุณากำหนดข้อมูลเริ่มต้นเพื่อปรับแต่งระบบให้ตรงกับคุณ
           </p>
         </div>
 
@@ -187,7 +181,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
           </div>
 
           <div>
-            <label className="text-xs text-slate-400 block mb-1.5 font-medium">บทบาทเริ่มต้น</label>
+            <label className="text-xs text-slate-400 block mb-1.5 font-medium">สถานะเริ่มต้น</label>
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
@@ -250,14 +244,14 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
                 required
                 value={bandName}
                 onChange={(e) => setBandName(e.target.value)}
-                placeholder="เช่น Bodyslam, The Parkinson"
+                placeholder="เช่น วงบอดี้สแลม, เดอะพาร์กินสัน"
                 className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-rose-500"
               />
             </div>
           ) : (
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-xs text-slate-400">รหัสวงดนตรี (Band Code)</label>
+                <label className="text-xs text-slate-400">รหัสวงดนตรี</label>
                 <span className="text-[10px] text-slate-500">เว้นว่างได้หากซ้อมเดี่ยว</span>
               </div>
               <input
@@ -270,13 +264,13 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
             </div>
           )}
 
-          {/* เลือกเครื่องดนตรีประจำตำแหน่ง (เปิดให้เลือกได้ทั้ง Manager และ Member) */}
+          {/* เลือกบทบาทผู้ใช้งาน */}
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-xs text-slate-400">เครื่องดนตรีประจำตำแหน่ง</label>
+              <label className="text-xs text-slate-400">บทบาทผู้ใช้งาน</label>
               {role === 'Band Manager' && (
                 <span className="text-[10px] text-slate-500">
-                  แสดงคู่กัน เช่น ผู้จัดการวง / ร้องนำ
+                  แสดงคู่กัน เช่น ผู้จัดการวง / นักร้อง
                 </span>
               )}
             </div>
@@ -294,7 +288,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
                     ไม่ระบุ (ผู้จัดการอย่างเดียว)
                   </option>
                 )}
-                {INSTRUMENT_OPTIONS.map((inst) => (
+                {USER_ROLE_OPTIONS.map((inst) => (
                   <option key={inst} value={inst}>
                     {inst}
                   </option>
