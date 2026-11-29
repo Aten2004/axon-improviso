@@ -1057,7 +1057,7 @@ export default function SongsPage() {
                     <div className="flex items-center space-x-1.5 shrink-0">
                       <button
                         type="button"
-                        onClick={() => soloStem(stem.key)}
+                        onClick={() => soloStem(String(stem.key))}
                         className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-purple-600 text-[10px] font-bold text-slate-200 hover:text-white transition"
                         title="ฟังเฉพาะแทร็กนี้แทร็กเดียว"
                       >
@@ -1065,7 +1065,7 @@ export default function SongsPage() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => toggleSingleStem(stem.key)}
+                        onClick={() => toggleSingleStem(String(stem.key))}
                         className={`p-1.5 rounded-lg border transition ${
                           isActive
                             ? 'bg-purple-600 border-purple-500 text-white'
