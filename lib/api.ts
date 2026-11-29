@@ -1,68 +1,54 @@
-const COLAB_API_BASE = process.env.NEXT_PUBLIC_COLAB_API_URL || 'http://localhost:8000';
+const AUDIO_ENGINE_BASE = process.env.NEXT_PUBLIC_COLAB_API_URL || '';
 
-export interface AnalysisResult {
-  accuracy: number;
-  practiceHours: number;
-  tempoDeviationScore: number;
-  highlights: {
-    id: string;
-    timestamp: string;
-    timeSeconds: number;
-    type: 'Tempo' | 'Precision' | 'Key';
-    description: string;
-  }[];
+export interface SessionTelemetry {
+  detected_key?: string;
+  reference_key?: string;
+  key_match?: boolean;
+  key_confidence?: number;
+  key_algorithm?: string;
+  mean_dev_ms?: number;
+  f1_linear?: number;
+  f1_dtw?: number;
+  global_offset_sec?: number;
+  time_saved_pct?: number;
+  error?: string;
 }
 
-export async function uploadSessionForAnalysis(
-  file: Blob | File,
-  sessionName: string,
-  bpm: number,
-  key: string
-): Promise<AnalysisResult> {
-  const formData = new FormData();
-  formData.append('file', file);
-  formData.append('session_name', sessionName);
-  formData.append('bpm', bpm.toString());
-  formData.append('key', key);
+function canCallDirectApi(): boolean {
+  if (!AUDIO_ENGINE_BASE) return false;
+  // ป้องกันเบราว์เซอร์บล็อกกรณีหน้าเว็บเป็น HTTPS (Vercel) แต่ URL ชี้ไปที่ HTTP localhost
+  if (
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    AUDIO_ENGINE_BASE.startsWith('http://localhost')
+  ) {
+    return false;
+  }
+  return true;
+}
 
+export async function triggerSessionAnalysis(sessionId: string): Promise<void> {
+  if (!canCallDirectApi()) return;
   try {
-    const res = await fetch(`${COLAB_API_BASE}/api/analyze`, {
+    await fetch(`${AUDIO_ENGINE_BASE}/api/process-session`, {
       method: 'POST',
-      body: formData,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: sessionId }),
     });
+  } catch {
+    // ปล่อยให้ Background Queue Worker ของ Supabase รับช่วงต่ออัตโนมัติ
+  }
+}
 
-    if (!res.ok) throw new Error('API server returned error');
-    return await res.json();
-  } catch (error) {
-    console.warn('Backend unavailable, using mock analysis data:', error);
-    // ข้อมูลจำลองอ้างอิงจากบทที่ 3 ในเล่มรายงาน A.X.O.N.
-    return {
-      accuracy: 86.7,
-      practiceHours: 12,
-      tempoDeviationScore: 85,
-      highlights: [
-        {
-          id: '1',
-          timestamp: '02:00',
-          timeSeconds: 120,
-          type: 'Tempo',
-          description: 'ตรวจพบการเล่นเร็ว 85ms ซึ่งคลาดเคลื่อนเกินเกณฑ์ 100ms',
-        },
-        {
-          id: '2',
-          timestamp: '02:15',
-          timeSeconds: 135,
-          type: 'Tempo',
-          description: 'ตรวจพบว่ากลองมักจะเล่นเร็วกว่าจังหวะในช่วงเปลี่ยนท่อน (Fill-in) ประมาณ 1-2 วินาที',
-        },
-        {
-          id: '3',
-          timestamp: '03:00',
-          timeSeconds: 180,
-          type: 'Precision',
-          description: 'จังหวะเริ่มแกว่งในช่วงรอยต่อระหว่างท่อนเพลง',
-        },
-      ],
-    };
+export async function triggerSongSeparation(songId: string): Promise<void> {
+  if (!canCallDirectApi()) return;
+  try {
+    await fetch(`${AUDIO_ENGINE_BASE}/api/process-song`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: songId }),
+    });
+  } catch {
+    // ปล่อยให้ Background Queue Worker ของ Supabase รับช่วงต่ออัตโนมัติ
   }
 }

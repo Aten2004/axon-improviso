@@ -2,7 +2,7 @@
 
 import React, { useState, useRef } from 'react';
 import { useRouter } from 'next/navigation';
-import { X, Share2, Volume2, AlertCircle, RotateCcw } from 'lucide-react';
+import { X, Share2, Volume2, AlertCircle, RotateCcw, Check } from 'lucide-react';
 
 interface SmartHighlight {
   id: string;
@@ -36,17 +36,23 @@ export default function SmartHighlightsModal({
   const [selectedId, setSelectedId] = useState<string>(
     initialHighlightId || (highlights[0]?.id ?? '')
   );
+  const [copied, setCopied] = useState(false);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
 
   const seekMedia = (seconds: number, id: string) => {
     setSelectedId(id);
     if (mediaRef.current) {
-      mediaRef.current.currentTime = Math.max(0, seconds - 1); // ถอยหลัง 1 วินาทีก่อนจุดพลาดเพื่อให้ฟังทัน
+      mediaRef.current.currentTime = Math.max(0, seconds - 1);
       mediaRef.current.play();
     }
   };
 
-  // กรองรายการข้อผิดพลาดตามแท็บที่เลือก (Tempo, Precision, Key)
+  const formatErrorLabel = (errType: string) => {
+    if (errType === 'Key') return 'คีย์ / ระดับเสียง (Key)';
+    if (errType === 'Tempo') return 'จังหวะเร่ง-ช้า (Tempo)';
+    return 'ความแม่นยำการเข้าท่อน (Precision)';
+  };
+
   const filteredHighlights = highlights.filter((h) => {
     if (activeFilter === 'All') return true;
     if (activeFilter === 'Tempo') return h.error_type.includes('จังหวะ') || h.error_type.includes('Tempo') || h.error_type.includes('คร่อม');
@@ -54,6 +60,33 @@ export default function SmartHighlightsModal({
     if (activeFilter === 'Key') return h.error_type.includes('คีย์') || h.error_type.includes('Key') || h.error_type.includes('ระดับเสียง');
     return true;
   });
+
+  const handleShareTimestamps = async () => {
+    const lines = [
+      `🎸 จุดแก้ไขการซ้อม: ${session.title} (${filteredHighlights.length} จุด)`,
+      ...filteredHighlights.map(
+        (h, i) => `${i + 1}. [${h.timestamp_str}] ${formatErrorLabel(h.error_type)} - ${h.description}`
+      ),
+    ];
+    const shareText = lines.join('\n');
+
+    if (typeof navigator !== 'undefined' && navigator.share) {
+      try {
+        await navigator.share({ title: session.title, text: shareText });
+        return;
+      } catch {
+        // Fallback ไป Copy
+      }
+    }
+
+    try {
+      await navigator.clipboard.writeText(shareText);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // Ignore clipboard error
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -70,7 +103,7 @@ export default function SmartHighlightsModal({
           </button>
         </div>
 
-        {/* กล่อง Media Player (เล่นไฟล์จริงจาก Storage) */}
+        {/* กล่อง Media Player */}
         <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
           {session.media_url ? (
             session.media_type === 'video' ? (
@@ -99,7 +132,7 @@ export default function SmartHighlightsModal({
           )}
         </div>
 
-        {/* แท็บกรองประเภทข้อผิดพลาด (ภาพที่ 3.14 ในเล่มรายงาน) */}
+        {/* แท็บกรองประเภทข้อผิดพลาด */}
         <div className="flex bg-slate-900/80 p-1 rounded-xl border border-slate-800 text-[11px] my-3">
           {(['All', 'Tempo', 'Precision', 'Key'] as const).map((tab) => (
             <button
@@ -138,7 +171,7 @@ export default function SmartHighlightsModal({
                   {item.timestamp_str}
                 </span>
                 <div className="flex-1">
-                  <span className="font-semibold block text-slate-200">{item.error_type}</span>
+                  <span className="font-semibold block text-slate-200">{formatErrorLabel(item.error_type)}</span>
                   <span className="text-slate-400 text-[11px] leading-snug">{item.description}</span>
                 </div>
               </div>
@@ -146,17 +179,28 @@ export default function SmartHighlightsModal({
           )}
         </div>
 
-        {/* แถบปุ่ม Action: แชร์พิกัดเวลา และ ซ้อมใหม่อีกรอบ (ภาพที่ 3.14 ในเล่มรายงาน) */}
+        {/* แถบปุ่ม Action */}
         <div className="flex space-x-2 pt-2 border-t border-slate-800">
           <button
-            onClick={() => alert(`แชร์พิกัดข้อผิดพลาดของเซสชัน "${session.title}" เรียบร้อย`)}
+            type="button"
+            onClick={handleShareTimestamps}
             className="flex-1 py-2.5 border border-slate-700 rounded-xl text-xs font-medium text-slate-300 hover:bg-slate-800 flex items-center justify-center space-x-1.5 transition shadow-sm"
           >
-            <Share2 className="w-3.5 h-3.5" />
-            <span>Share Timestamp</span>
+            {copied ? (
+              <>
+                <Check className="w-3.5 h-3.5 text-emerald-400" />
+                <span className="text-emerald-400">คัดลอกจุดแก้แล้ว</span>
+              </>
+            ) : (
+              <>
+                <Share2 className="w-3.5 h-3.5" />
+                <span>Share Timestamp</span>
+              </>
+            )}
           </button>
           
           <button
+            type="button"
             onClick={() => {
               onClose();
               router.push(`/practice?song=${encodeURIComponent(session.title)}`);

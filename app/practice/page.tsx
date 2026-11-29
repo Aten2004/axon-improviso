@@ -4,6 +4,7 @@ import React, { useState, useRef, useEffect, Suspense } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import OnboardingModal from '@/components/OnboardingModal';
+import { triggerSessionAnalysis } from '@/lib/api';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { 
   Edit2, 
@@ -79,6 +80,29 @@ function PracticeContent() {
   const [isMetronomeOn, setIsMetronomeOn] = useState(false);
   const [keyRoot, setKeyRoot] = useState(paramKey || 'C');
   const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+  // 1. เพิ่ม State เก็บรายการเพลงจากคลัง และ songId ที่เลือก (วางต่อจาก const [keyRoot, setKeyRoot]...)
+const [selectedSongId, setSelectedSongId] = useState<string | null>(paramSongId);
+const [availableSongs, setAvailableSongs] = useState<
+  { id: string; title: string; bpm: number; key_signature: string }[]
+>([]);
+
+useEffect(() => {
+  const loadBandSongs = async () => {
+    let query = supabase.from('songs').select('id, title, bpm, key_signature').order('created_at', { ascending: false });
+    if (bandId) {
+      query = query.or(`band_id.eq.${bandId},band_id.is.null`);
+    } else {
+      query = query.is('band_id', null);
+    }
+    const { data } = await query;
+    if (data) setAvailableSongs(data);
+  };
+  if (!roleLoading) loadBandSongs();
+}, [bandId, roleLoading]);
+
+useEffect(() => {
+  if (paramSongId) setSelectedSongId(paramSongId);
+}, [paramSongId]);
 
   // Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -237,7 +261,7 @@ function PracticeContent() {
         .insert({
           user_id: user.id,
           band_id: bandId || null,
-          song_id: paramSongId || null,
+          song_id: selectedSongId || null,
           title: cleanTitle,
           session_title: cleanTitle,
           bpm: Number(bpm) || 120,
@@ -256,6 +280,9 @@ function PracticeContent() {
       if (sessionError) {
         throw new Error(`[Database Error] ${sessionError.message}`);
       }
+
+      // สั่งกระตุ้น Python Audio Engine ทันที (Non-blocking)
+      triggerSessionAnalysis(sessionData.id);
 
       router.push(`/stack?sessionId=${sessionData.id}`);
 
@@ -519,7 +546,7 @@ function PracticeContent() {
                     }`}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>ซ้อมรวมวง</span>
+                    <span>ส่วนร่วม</span>
                   </button>
                   <button
                     type="button"
@@ -531,7 +558,7 @@ function PracticeContent() {
                     }`}
                   >
                     <User className="w-3.5 h-3.5" />
-                    <span>ซ้อมเดี่ยว</span>
+                    <span>ส่วนตัว</span>
                   </button>
                 </div>
               </div>
@@ -542,6 +569,33 @@ function PracticeContent() {
               <h2 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                 การตั้งค่าจังหวะและคีย์
               </h2>
+
+            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+              <label className="text-[11px] text-slate-400 font-medium block mb-1.5">
+                เพลงต้นฉบับอ้างอิง (จากคลังเพลง)
+              </label>
+              <select
+                value={selectedSongId || ''}
+                onChange={(e) => {
+                  const id = e.target.value || null;
+                  setSelectedSongId(id);
+                  const found = availableSongs.find((s) => s.id === id);
+                  if (found) {
+                    setSessionTitle(found.title);
+                    setBpm(Number(found.bpm) || 120);
+                    setKeyRoot(found.key_signature?.split('/')[0].split(' ')[0] || 'C');
+                  }
+                }}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none"
+              >
+                <option value="">-- ซ้อมอิสระ (เทียบเฉพาะ Metronome / Key) --</option>
+                {availableSongs.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title} ({s.bpm} BPM | คีย์ {s.key_signature})
+                  </option>
+                ))}
+              </select>
+            </div>
 
               <div className="grid grid-cols-2 lg:grid-cols-1 gap-3">
                 {/* BPM Control */}

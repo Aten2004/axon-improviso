@@ -1,84 +1,372 @@
 import os
-import sys
-import time
-import io
 import re
+import io
+import time
+import threading
 import tempfile
 import requests
 import numpy as np
 import scipy.signal as signal
+import scipy.ndimage as ndimage
 import soundfile as sf
 import librosa
+import subprocess
+import imageio_ffmpeg
 from urllib.parse import urlparse
 from supabase import create_client, Client
+
+# รองรับ Essentia อัตโนมัติหากติดตั้งในเครื่อง (Linux/WSL/Conda) และมี HPCP Fallback สำหรับ Windows 11
+try:
+    import essentia.standard as es
+    HAS_ESSENTIA = True
+except ImportError:
+    HAS_ESSENTIA = False
 
 # ==============================================================================
 # 1. การตั้งค่าระบบ และการเชื่อมต่อ Supabase
 # ==============================================================================
-SUPABASE_URL = "https://jceqbwkzhrffeyndrtsk.supabase.co"
-SUPABASE_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpjZXFid2t6aHJmZmV5bmRydHNrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODkwOTgwMDYsImV4cCI6MjEwNDY3NDAwNn0.xacaG7D-6snm1wTsYk2fRiCx2AbU302VTQkrk7p9mwM"
+from dotenv import load_dotenv, find_dotenv
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE_DIR, "..", ".env.local"))
+load_dotenv(os.path.join(BASE_DIR, "..", ".env"))
+load_dotenv(find_dotenv(usecwd=True))
+
+SUPABASE_URL = os.environ.get("NEXT_PUBLIC_SUPABASE_URL") or os.environ.get("SUPABASE_URL")
+SUPABASE_KEY = (
+    os.environ.get("SUPABASE_SERVICE_ROLE_KEY")
+    or os.environ.get("NEXT_PUBLIC_SUPABASE_ANON_KEY")
+    or os.environ.get("SUPABASE_ANON_KEY")
+)
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise RuntimeError("❌ ไม่พบค่า Supabase URL หรือ Key กรุณาตรวจสอบไฟล์ .env.local")
 
 supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 
-TARGET_SR = 22050  # อัตราการสุ่มตัวอย่างมาตรฐาน DSP
+TARGET_SR = 22050
+HOP_LENGTH = 512
 STORAGE_BUCKET = "song-references"
 FAILED_SONG_IDS = set()
+FAILED_SESSION_IDS = set()
+PROCESSING_LOCK = threading.Lock()
+
+NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+ENHARMONIC_TO_SHARP = {
+    'C': 'C', 'B#': 'C',
+    'C#': 'C#', 'DB': 'C#',
+    'D': 'D',
+    'D#': 'D#', 'EB': 'D#',
+    'E': 'E', 'FB': 'E',
+    'F': 'F', 'E#': 'F',
+    'F#': 'F#', 'GB': 'F#',
+    'G': 'G',
+    'G#': 'G#', 'AB': 'G#',
+    'A': 'A',
+    'A#': 'A#', 'BB': 'A#',
+    'B': 'B', 'CB': 'B',
+}
+
+# Key Profiles จากงานวิจัย (Krumhansl-Schmuckler & Temperley)
+KS_MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
+KS_MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 2.69, 3.34, 3.17, 3.42])
+TEMP_MAJOR = np.array([5.0, 2.0, 3.5, 2.0, 4.5, 4.0, 2.0, 4.5, 2.0, 3.5, 1.5, 4.0])
+TEMP_MINOR = np.array([5.0, 2.0, 3.5, 4.5, 2.0, 4.0, 2.0, 4.5, 3.5, 2.0, 1.5, 4.0])
+
+# Precompute Tonnetz Reference Basis (24 คีย์)
+TONNETZ_BASIS = []
+KEY_NAMES_24 = []
+for _i in range(12):
+    _maj_c = np.roll(TEMP_MAJOR, _i).reshape(12, 1)
+    _min_c = np.roll(TEMP_MINOR, _i).reshape(12, 1)
+    TONNETZ_BASIS.append(librosa.feature.tonnetz(chroma=_maj_c).flatten())
+    KEY_NAMES_24.append(f"{NOTES[_i]} Major")
+    TONNETZ_BASIS.append(librosa.feature.tonnetz(chroma=_min_c).flatten())
+    KEY_NAMES_24.append(f"{NOTES[_i]} Minor")
+TONNETZ_BASIS = np.array(TONNETZ_BASIS)
 
 
 # ==============================================================================
-# 2. ฟังก์ชันแปลงชื่อเป็น ASCII และโหลดไฟล์เสียงชั่วคราว
+# 2. ฟังก์ชันจัดการชื่อไฟล์ โหลดเสียง และแยกสัญญาณ 7 แทร็ก (Separation-First)
 # ==============================================================================
-def make_safe_storage_folder(raw_name: str, song_id: str) -> str:
-    """แปลงชื่อภาษาไทย/อักขระพิเศษเป็น ASCII เพื่อให้ Supabase Storage บันทึกได้"""
-    safe_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', raw_name)
+def make_safe_song_slug(raw_name: str, song_id: str) -> str:
+    """สร้างชื่อโฟลเดอร์และคำนำหน้าไฟล์ให้ระบุชัดเจนว่าเป็นของเพลงไหนและไม่ซ้ำกัน"""
+    safe_name = re.sub(r'[^a-zA-Z0-9_\-]', '_', raw_name or '')
     safe_name = re.sub(r'_+', '_', safe_name).strip('_')
     if not safe_name:
         safe_name = "song"
-    return f"{safe_name[:25]}_{song_id[:8]}"
+    return f"{safe_name[:28]}_{song_id[:8]}"
+
+
+def format_timestamp(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    mins = int(seconds // 60)
+    secs = seconds % 60
+    return f"{mins:02d}:{secs:05.2f}"
+
+
+def format_mmss(seconds: float) -> str:
+    seconds = max(0.0, float(seconds))
+    mins = int(seconds // 60)
+    secs = int(seconds % 60)
+    return f"{mins:02d}:{secs:02d}"
 
 
 def download_audio_to_temp_file(url: str) -> str:
-    """
-    ดาวน์โหลดไฟล์เสียงจาก Supabase Storage และบันทึกลง Tempfile พร้อมนามสกุลจริง
-    แก้ปัญหา 'Format not recognised' เมื่อโหลดไฟล์จากมือถือ (.m4a, .aac, .webm)
-    """
-    headers = {"User-Agent": "AXON-Separation-Worker/2.0"}
+    headers = {"User-Agent": "AXON-Audio-Engine/4.0"}
     resp = requests.get(url, headers=headers, timeout=90)
     if resp.status_code != 200:
-        raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP Status: {resp.status_code}) URL: {url}")
+        raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP {resp.status_code})")
 
-    # ตรวจหานามสกุลไฟล์จริงจาก URL หรือ Content-Type
     parsed = urlparse(url)
     ext = os.path.splitext(parsed.path)[1].lower()
-    if not ext or ext not in ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webm', '.flac']:
-        content_type = resp.headers.get("Content-Type", "").lower()
-        if "m4a" in content_type or "mp4" in content_type:
-            ext = ".m4a"
-        elif "webm" in content_type:
+    if ext not in ['.mp3', '.wav', '.m4a', '.aac', '.ogg', '.webm', '.flac', '.mp4']:
+        ctype = resp.headers.get("Content-Type", "").lower()
+        if "m4a" in ctype or "mp4" in ctype:
+            ext = ".mp4"
+        elif "webm" in ctype:
             ext = ".webm"
-        elif "mpeg" in content_type or "mp3" in content_type:
+        elif "mpeg" in ctype or "mp3" in ctype:
             ext = ".mp3"
         else:
             ext = ".wav"
 
-    tmp = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
-    tmp.write(resp.content)
-    tmp.flush()
-    temp_path = tmp.name
-    tmp.close()
-    return temp_path
+    tmp_raw = tempfile.NamedTemporaryFile(suffix=ext, delete=False)
+    tmp_raw.write(resp.content)
+    tmp_raw.flush()
+    raw_path = tmp_raw.name
+    tmp_raw.close()
+
+    # หากเป็นไฟล์วิดีโอหรือไฟล์บีบอัด ให้แปลงเป็น WAV 22050Hz ด้วย FFmpeg ก่อน
+    if ext != ".wav":
+        wav_path = raw_path + "_converted.wav"
+        ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+        cmd = [
+            ffmpeg_exe, "-y", "-i", raw_path,
+            "-ar", str(TARGET_SR), "-ac", "2", wav_path
+        ]
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+        try:
+            os.remove(raw_path)
+        except Exception:
+            pass
+        return wav_path
+
+    return raw_path
 
 
 def butter_filter(data: np.ndarray, cutoff: float, sr: int, btype: str = 'low', order: int = 4) -> np.ndarray:
-    """Butterworth Filter สำหรับตัดกรองย่านความถี่เครื่องกระทบ"""
     nyq = 0.5 * sr
     normal_cutoff = max(0.001, min(0.999, cutoff / nyq))
     b, a = signal.butter(order, normal_cutoff, btype=btype, analog=False)
     return signal.filtfilt(b, a, data)
 
 
+def separate_audio_7_stems(file_path: str, sr: int = TARGET_SR) -> dict:
+    """
+    ขั้นตอนบังคับแรกสุด (Separation-First):
+    แยกเสียงออกเป็น 7 แทร็กย่อยเพื่อให้ทุกโมดูลวิเคราะห์บนสัญญาณที่สะอาดที่สุด
+    """
+    y_raw, _ = librosa.load(file_path, sr=sr, mono=False)
+
+    if y_raw.ndim > 1 and y_raw.shape[0] >= 2:
+        left_ch, right_ch = y_raw[0], y_raw[1]
+        y_vocal_mid = 0.5 * (left_ch + right_ch)      # 6: Vocal/Lead Center
+        y_backing_side = 0.5 * (left_ch - right_ch)   # 7: Backing Side
+        y_mono = y_vocal_mid
+        has_stereo = True
+    else:
+        y_mono = y_raw if y_raw.ndim == 1 else y_raw[0]
+        y_vocal_mid = y_mono
+        y_backing_side = np.zeros_like(y_mono)
+        has_stereo = False
+
+    # วางตรงนี้ครับ (หลังจากสร้างตัวแปร y_mono เสร็จแล้ว)
+    if y_mono.size == 0 or float(np.max(np.abs(y_mono))) < 1e-6:
+        raise ValueError("ไม่พบสัญญาณเสียงในไฟล์ที่อัปโหลด (ไฟล์อาจเงียบสนิทหรือเสียหาย)")
+
+    # ตัดความเงียบหัว-ท้ายสำหรับงานวิเคราะห์ความแม่นยำสูง
+    y_trim, trim_idx = librosa.effects.trim(y_mono, top_db=35)
+    if len(y_trim) < sr * 1.0:
+        y_trim = y_mono
+        leading_trim_sec = 0.0
+    else:
+        leading_trim_sec = trim_idx[0] / sr
+
+    # แยก Harmonic และ Percussive ด้วย HPSS
+    y_harmonic, y_percussive = librosa.effects.hpss(y_mono, margin=(1.0, 5.0))
+    y_harm_trim, y_perc_trim = librosa.effects.hpss(y_trim, margin=(1.0, 5.0))
+
+    # สกัดย่านกระเดื่อง Kick (LPF 150Hz) และ ไฮแฮท/ฉาบ Hi-hat (HPF 3000Hz)
+    y_kick_low = butter_filter(y_percussive, cutoff=150.0, sr=sr, btype='low')
+    y_hihat_high = butter_filter(y_percussive, cutoff=3000.0, sr=sr, btype='high')
+    y_kick_trim = butter_filter(y_perc_trim, cutoff=150.0, sr=sr, btype='low')
+
+    return {
+        "sr": sr,
+        "has_stereo": has_stereo,
+        "duration_sec": len(y_mono) / sr,
+        "leading_trim_sec": leading_trim_sec,
+        # แทร็กเต็มสำหรับบันทึกไฟล์
+        "1_original": y_mono,
+        "2_harmonic": y_harmonic,
+        "3_percussive": y_percussive,
+        "4_kick_low": y_kick_low,
+        "5_hihat_high": y_hihat_high,
+        "6_vocal_mid": y_vocal_mid,
+        "7_backing_side": y_backing_side,
+        # แทร็กตัดความเงียบหัว-ท้ายสำหรับวิเคราะห์
+        "trim_original": y_trim,
+        "trim_harmonic": y_harm_trim,
+        "trim_percussive": y_perc_trim,
+        "trim_kick": y_kick_trim,
+    }
+
+
 # ==============================================================================
-# 3. กระบวนการสกัดแยกเสียง 7 แทร็ก (Pure Separation Pipeline)
+# 3. โมดูลวิเคราะห์คีย์หลายมิติ (Multi-Stem Adaptive Key Detection)
+#    - เพลงต้นฉบับสตูดิโอ -> เน้น Tonnetz (แม่นยำ 100% จากผลการทดลอง)
+#    - คลิปบันทึกห้องซ้อมจริง -> เน้น Essentia / HPCP Tuning-Compensated (แม่นยำสูงสุด 70.59%)
+#    - ผสานคะแนนจาก 2_harmonic + 6_vocal_mid + 1_original (เผื่อ Harmonic ไม่พอในหน้างานจริง)
+# ==============================================================================
+def normalize_key_label(key_str: str) -> tuple[str, str]:
+    """แปลงชื่อคีย์ให้เป็นมาตรฐานเดียวกัน เช่น 'Eb major' / 'D#' -> ('D#', 'Major')"""
+    if not key_str or not isinstance(key_str, str):
+        return ("C", "Major")
+    clean = key_str.strip()
+    mode = "Major"
+    if "minor" in clean.lower() or (len(clean) >= 2 and clean.endswith("m") and not clean.lower().endswith("dim")):
+        mode = "Minor"
+
+    root_raw = re.split(r'[\s\-_]', clean)[0]
+    if root_raw.endswith("m") and len(root_raw) > 1:
+        root_raw = root_raw[:-1]
+    root_norm = ENHARMONIC_TO_SHARP.get(root_raw.upper(), "C")
+    return (root_norm, mode)
+
+
+def format_key_display(root_norm: str, mode: str) -> str:
+    flat_alias = {"D#": "Eb", "A#": "Bb", "G#": "Ab", "C#": "Db"}
+    disp_root = f"{root_norm}/{flat_alias[root_norm]}" if root_norm in flat_alias else root_norm
+    return f"{disp_root} {mode}"
+
+
+def semitone_distance(root_a: str, root_b: str) -> int:
+    idx_a = NOTES.index(root_a) if root_a in NOTES else 0
+    idx_b = NOTES.index(root_b) if root_b in NOTES else 0
+    diff = (idx_b - idx_a) % 12
+    return diff if diff <= 6 else diff - 12
+
+
+def _score_tonnetz_24(chroma: np.ndarray) -> dict[str, float]:
+    t_feat = librosa.feature.tonnetz(chroma=chroma)
+    mean_t = np.mean(t_feat, axis=1)
+    norm_a = np.linalg.norm(mean_t)
+    scores = {k: 0.0 for k in KEY_NAMES_24}
+    if norm_a == 0:
+        return scores
+    for idx, ref_t in enumerate(TONNETZ_BASIS):
+        cos_sim = float(np.dot(mean_t, ref_t) / (norm_a * np.linalg.norm(ref_t) + 1e-8))
+        scores[KEY_NAMES_24[idx]] = max(0.0, cos_sim)
+    return scores
+
+
+def _score_hpcp_temperley_24(y: np.ndarray, sr: int) -> dict[str, float]:
+    """
+    จำลองหลักการ Essentia KeyExtractor (ชดเชยการตั้งสายเพี้ยน Tuning Offset + HPCP 36-bin -> 12-bin)
+    """
+    tuning = librosa.estimate_tuning(y=y, sr=sr)
+    chroma = librosa.feature.chroma_cqt(
+        y=y, sr=sr, tuning=tuning, bins_per_octave=36, n_octaves=6
+    )
+    # ตัดสัญญาณรบกวนพื้นหลัง (Noise floor gating)
+    chroma = np.where(chroma < np.percentile(chroma, 35), 0.0, chroma)
+    chroma_vals = np.sum(chroma, axis=1)
+    scores = {}
+    for i in range(12):
+        r_maj = float(np.corrcoef(np.roll(chroma_vals, -i), TEMP_MAJOR)[0, 1])
+        r_min = float(np.corrcoef(np.roll(chroma_vals, -i), TEMP_MINOR)[0, 1])
+        scores[f"{NOTES[i]} Major"] = max(0.0, 0.0 if np.isnan(r_maj) else r_maj)
+        scores[f"{NOTES[i]} Minor"] = max(0.0, 0.0 if np.isnan(r_min) else r_min)
+    return scores
+
+
+def detect_key_multi_stem(stems: dict, source_type: str = "rehearsal", temp_file_path: str | None = None) -> dict:
+    """
+    วิเคราะห์คีย์แบบ Multi-Stem Fusion (ใช้ทั้ง Harmonic + Vocal/Mid + Original Bass):
+    - source_type == 'studio': ใช้ Tonnetz เป็นแกนหลัก (100% บน Studio Mix)
+    - source_type == 'rehearsal': ใช้ Essentia / HPCP เป็นแกนหลัก (70.59% บน Rehearsal Live) ร่วมกับ Tonnetz
+    """
+    sr = stems["sr"]
+    y_harm = stems["trim_harmonic"]
+    y_mid = stems["6_vocal_mid"]
+    y_orig = stems["trim_original"]
+
+    chroma_harm = librosa.feature.chroma_cqt(y=y_harm, sr=sr)
+    chroma_mid = librosa.feature.chroma_cqt(y=y_mid, sr=sr)
+    chroma_orig = librosa.feature.chroma_cqt(y=y_orig, sr=sr)
+
+    tonnetz_harm = _score_tonnetz_24(chroma_harm)
+    tonnetz_mid = _score_tonnetz_24(chroma_mid)
+    tonnetz_orig = _score_tonnetz_24(chroma_orig)
+
+    hpcp_harm = _score_hpcp_temperley_24(y_harm, sr)
+    hpcp_orig = _score_hpcp_temperley_24(y_orig, sr)
+
+    essentia_vote = None
+    essentia_strength = 0.0
+    if HAS_ESSENTIA and temp_file_path and os.path.exists(temp_file_path):
+        try:
+            loader = es.MonoLoader(filename=temp_file_path, sampleRate=44100)
+            audio_44k = loader()
+            k_name, k_scale, k_str = es.KeyExtractor()(audio_44k)
+            r_norm, m_norm = normalize_key_label(f"{k_name} {k_scale}")
+            essentia_vote = f"{r_norm} {m_norm}"
+            essentia_strength = float(k_str)
+        except Exception:
+            essentia_vote = None
+
+    combined_scores = {k: 0.0 for k in KEY_NAMES_24}
+
+    if source_type == "studio":
+        # เพลงสตูดิโอต้นฉบับ: ใช้ Tonnetz (100% ในผลวิจัย) ผสาน 3 แทร็ก
+        algo_used = "Tonnetz Multi-Stem (Studio Optimized)"
+        for k in KEY_NAMES_24:
+            combined_scores[k] = (
+                0.55 * tonnetz_harm[k]
+                + 0.25 * tonnetz_mid[k]
+                + 0.20 * tonnetz_orig[k]
+            )
+    else:
+        # คลิปซ้อมจริง: ใช้ Essentia/HPCP (70.59% ในผลวิจัย) ผสาน Tonnetz เพื่อเก็บทั้งคอร์ดและเบส
+        algo_used = "Essentia/HPCP + Tonnetz Multi-Stem (Rehearsal Optimized)"
+        for k in KEY_NAMES_24:
+            base_score = (
+                0.45 * hpcp_harm[k]
+                + 0.25 * hpcp_orig[k]
+                + 0.20 * tonnetz_harm[k]
+                + 0.10 * tonnetz_orig[k]
+            )
+            if essentia_vote == k:
+                base_score += 0.35 * essentia_strength
+            combined_scores[k] = base_score
+
+    best_key_24 = max(combined_scores, key=lambda x: combined_scores[x])
+    best_score = combined_scores[best_key_24]
+    root_norm, mode_norm = normalize_key_label(best_key_24)
+
+    return {
+        "key_24": best_key_24,
+        "root": root_norm,
+        "mode": mode_norm,
+        "display_key": format_key_display(root_norm, mode_norm),
+        "confidence": round(min(1.0, best_score), 3),
+        "algorithm": algo_used,
+    }
+
+
+# ==============================================================================
+# 4. กระบวนการแยกเสียงเพลงต้นฉบับ (Songs Reference Separation + Key Detection)
 # ==============================================================================
 def process_song_separation(song: dict):
     song_id = song["id"]
@@ -86,99 +374,76 @@ def process_song_separation(song: dict):
     raw_title = song.get("title") or "เพลงต้นฉบับ"
     band_id = song.get("band_id") or "common"
 
-    song_folder = make_safe_storage_folder(raw_title, song_id)
+    # ป้องกันการแยกเสียงซ้ำหากเพลงนี้ถูกแยกเสียงเรียบร้อยแล้ว
+    if song.get("reference_status") == "separated" and song.get("separated_tracks"):
+        print(f"⏭️ เพลง \"{raw_title}\" ({song_id[:8]}) แยกเสียงไว้เรียบร้อยแล้ว ข้ามการแยกซ้ำ")
+        return
+
+    song_slug = make_safe_song_slug(raw_title, song_id)
 
     print(f"\n=======================================================")
-    print(f"🎵 [7-Track Separation] กำลังแยกเพลง: \"{raw_title}\"")
-    print(f"📂 ปลายทาง Storage: separated/{band_id}/{song_folder}/")
+    print(f"🎵 [Separation-First + Tonnetz Key] เพลง: \"{raw_title}\"")
+    print(f"📂 โฟลเดอร์ปลายทาง: separated/{band_id}/{song_slug}/")
 
     if not ref_url:
-        print("⚠️ ไม่พบ URL ไฟล์เพลงต้นฉบับ ข้ามรายการนี้")
         mark_song_failed(song_id)
         return
 
     temp_path = None
     try:
-        # 1. โหลดไฟล์เสียงต้นฉบับเข้า Tempfile รองรับไฟล์จากมือถือและเครื่องอื่นทุกชนิด
-        print("⏳ กำลังโหลดไฟล์เสียงเข้าเครื่อง...")
         temp_path = download_audio_to_temp_file(ref_url)
+        stems = separate_audio_7_stems(temp_path, sr=TARGET_SR)
 
-        # 2. ถอดรหัสสัญญาณเสียงผ่าน Librosa จาก Tempfile
-        y_raw, sr = librosa.load(temp_path, sr=TARGET_SR, mono=False)
+        # วิเคราะห์คีย์เพลงต้นฉบับด้วย Tonnetz Multi-Stem
+        key_info = detect_key_multi_stem(stems, source_type="studio", temp_file_path=temp_path)
+        print(f"🎹 ตรวจพบคีย์เพลงต้นฉบับ: {key_info['display_key']} (Confidence: {key_info['confidence']})")
 
-        # จัดการมิติเสียง Stereo / Mid-Side เพื่อแยกเสียงร้องและดนตรีประกอบ
-        if y_raw.ndim > 1 and y_raw.shape[0] >= 2:
-            left_ch = y_raw[0]
-            right_ch = y_raw[1]
-            y_vocal_mid = 0.5 * (left_ch + right_ch)      # แทร็กที่ 6: Vocal Center
-            y_backing_side = 0.5 * (left_ch - right_ch)   # แทร็กที่ 7: Backing Side
-            y = y_vocal_mid
-            has_stereo = True
-        else:
-            y = y_raw if y_raw.ndim == 1 else y_raw[0]
-            y_vocal_mid = y
-            y_backing_side = np.zeros_like(y)
-            has_stereo = False
-
-        duration_sec = len(y) / sr
-        print(f"✅ ถอดรหัสสำเร็จ ความยาว: {duration_sec:.2f} วินาที ({'Stereo' if has_stereo else 'Mono'})")
-
-        # 3. แยกสัญญาณ Harmonic และ Percussive ด้วย HPSS
-        print("⏳ แยกสัญญาณ Harmonic และ Percussive (HPSS)...")
-        y_harmonic, y_percussive = librosa.effects.hpss(y, margin=(1.0, 5.0))
-
-        # 4. สกัดย่านความถี่เฉพาะ: กระเดื่อง Kick (LPF 150Hz) และ ไฮแฮท Hi-hat (HPF 3000Hz)
-        print("⏳ สกัดย่านความถี่เครื่องกระทบ (LPF 150Hz / HPF 3000Hz)...")
-        y_kick_low = butter_filter(y_percussive, cutoff=150.0, sr=sr, btype='low')
-        y_hihat_high = butter_filter(y_percussive, cutoff=3000.0, sr=sr, btype='high')
-
-        # 5. รวมไฟล์ทั้ง 7 แทร็ก
         tracks = {
-            "1_original.wav": y,
-            "2_harmonic.wav": y_harmonic,
-            "3_percussive.wav": y_percussive,
-            "4_kick_low.wav": y_kick_low,
-            "5_hihat_high.wav": y_hihat_high,
-            "6_vocal_center.wav": y_vocal_mid,
-            "7_backing_side.wav": y_backing_side,
+            f"{song_slug}_1_original.wav": stems["1_original"],
+            f"{song_slug}_2_harmonic.wav": stems["2_harmonic"],
+            f"{song_slug}_3_percussive.wav": stems["3_percussive"],
+            f"{song_slug}_4_kick_low.wav": stems["4_kick_low"],
+            f"{song_slug}_5_hihat_high.wav": stems["5_hihat_high"],
+            f"{song_slug}_6_vocal_center.wav": stems["6_vocal_mid"],
+            f"{song_slug}_7_backing_side.wav": stems["7_backing_side"],
         }
 
-        # 6. เขียนไฟล์ลง RAM Buffer ทีละแทร็กแล้วอัปโหลดขึ้นโฟลเดอร์ประจำเพลง
-        print(f"⏳ อัปโหลดทั้ง 7 แทร็กเข้าสู่ Storage...")
         uploaded_urls = {}
-
         for filename, audio_data in tracks.items():
             track_buffer = io.BytesIO()
-            sf.write(track_buffer, audio_data, sr, format='WAV')
+            sf.write(track_buffer, audio_data, TARGET_SR, format='WAV')
             track_buffer.seek(0)
 
-            storage_path = f"separated/{band_id}/{song_folder}/{filename}"
+            storage_path = f"separated/{band_id}/{song_slug}/{filename}"
             supabase.storage.from_(STORAGE_BUCKET).upload(
                 storage_path,
                 track_buffer.read(),
-                file_options={"content-type": "audio/wav", "x-upsert": "true"}
+                file_options={"content-type": "audio/wav", "x-upsert": "true"},
             )
             track_buffer.close()
 
             public_url = supabase.storage.from_(STORAGE_BUCKET).get_public_url(storage_path)
-            track_key = filename.replace(".wav", "")
-            uploaded_urls[track_key] = public_url
+            # เก็บทั้ง key มาตรฐานและชื่อเต็มเพื่อให้ค้นหาง่าย
+            short_key = filename.replace(f"{song_slug}_", "").replace(".wav", "")
+            uploaded_urls[short_key] = public_url
 
-        # 7. อัปเดตสถานะในตาราง songs เป็น 'separated' พร้อมบันทึกลิงก์แทร็ก
+        update_payload = {
+            "reference_status": "separated",
+            "key_root": key_info["root"],
+            "key_signature": key_info["display_key"],
+        }
         try:
             supabase.table("songs").update({
-                "reference_status": "separated",
-                "separated_tracks": uploaded_urls
+                **update_payload,
+                "separated_tracks": uploaded_urls,
             }).eq("id", song_id).execute()
         except Exception:
-            supabase.table("songs").update({
-                "reference_status": "separated"
-            }).eq("id", song_id).execute()
+            supabase.table("songs").update(update_payload).eq("id", song_id).execute()
 
-        print(f"🎉 สำเร็จ! แยกครบ 7 แทร็กในโฟลเดอร์ \"{song_folder}\" เรียบร้อยแล้ว")
+        print(f"🎉 แยกเสียง 7 แทร็กและอัปเดตคีย์เพลง \"{raw_title}\" สำเร็จ!")
 
     except Exception as e:
-        print(f"❌ เกิดข้อผิดพลาดในการประมวลผลเพลง: {e}")
+        print(f"❌ แยกเสียงเพลง \"{raw_title}\" ล้มเหลว: {e}")
         mark_song_failed(song_id)
     finally:
         if temp_path and os.path.exists(temp_path):
@@ -197,39 +462,694 @@ def mark_song_failed(song_id: str):
 
 
 # ==============================================================================
-# 4. ลูปหลักสำหรับมอนิเตอร์คิวงานแยกเสียง
+# 5. โมดูลวิเคราะห์ความแม่นยำและ Smart Highlights (V4 Production Pipeline)
+#    - บังคับผ่านการแยกเสียงก่อนเสมอ
+#    - ซิงค์ด้วย Constrained FFT + Band-Constrained DTW (±0.35s)
+#    - แบ่ง Smart Highlights ครบ 3 หมวด: Tempo / Precision / Key
 # ==============================================================================
-def start_separation_worker():
-    print("\n🎧 [A.X.O.N. Dedicated Audio Separation Worker]")
-    print("   • สถาปัตยกรรม: ทำงานร่วมกับ Supabase Cloud (รองรับคิวงานจากมือถือและทุกอุปกรณ์)")
-    print("   • รูปแบบจัดเก็บ: แยกโฟลเดอร์ตามเพลงอย่างปลอดภัย (S3 Compliant)")
-    print("   • ถังจัดเก็บ: Bucket 'song-references'")
-    print("   กด Ctrl + C เพื่อหยุดการทำงาน\n")
+def extract_alignment_features(stems: dict, hop_length: int = HOP_LENGTH) -> dict:
+    sr = stems["sr"]
+    y_harm = stems["trim_harmonic"]
+    y_perc = stems["trim_percussive"]
+    y_kick = stems["trim_kick"]
 
+    # ผสาน Onset Strength ระหว่างแทร็กเครื่องกระทบทั้งหมดกับกระเดื่อง Kick
+    onset_perc = librosa.onset.onset_strength(y=y_perc, sr=sr, hop_length=hop_length)
+    onset_kick = librosa.onset.onset_strength(y=y_kick, sr=sr, hop_length=hop_length)
+    min_o = min(len(onset_perc), len(onset_kick))
+    onset_env = 0.70 * onset_perc[:min_o] + 0.30 * onset_kick[:min_o]
+
+    chroma = librosa.feature.chroma_cqt(y=y_harm, sr=sr, hop_length=hop_length)
+    rms_perc = librosa.feature.rms(y=y_perc, hop_length=hop_length)[0]
+    rms_harm = librosa.feature.rms(y=y_harm, hop_length=hop_length)[0]
+
+    min_frames = min(len(onset_env), chroma.shape[1], len(rms_perc), len(rms_harm))
+    return {
+        "onset_env": onset_env[:min_frames],
+        "chroma": chroma[:, :min_frames],
+        "rms_perc": rms_perc[:min_frames],
+        "rms_harm": rms_harm[:min_frames],
+        "leading_trim_sec": stems["leading_trim_sec"],
+        "raw_duration_sec": stems["duration_sec"],
+    }
+
+
+def find_fast_constrained_lag(env_ref, chr_ref, env_prac, chr_prac, frame_time, max_offset_sec=55.0) -> int:
+    N, M = len(env_ref), len(env_prac)
+    total_len = N + M - 1
+    lags = np.arange(-M + 1, N)
+    fft_len = 1 << total_len.bit_length()
+
+    ref_start = np.maximum(0, lags)
+    ref_end = np.minimum(N, M + lags)
+    overlap_counts = np.maximum(1, ref_end - ref_start)
+    norm_denom = np.maximum(overlap_counts, int(25.0 / frame_time))
+
+    r_norm = (env_ref - np.mean(env_ref)) / (np.std(env_ref) + 1e-8)
+    p_norm = (env_prac - np.mean(env_prac)) / (np.std(env_prac) + 1e-8)
+    corr_onset = (
+        np.fft.irfft(
+            np.fft.rfft(r_norm, n=fft_len) * np.fft.rfft(p_norm[::-1], n=fft_len),
+            n=fft_len,
+        )[:total_len]
+        / norm_denom
+    )
+
+    cr_z = (chr_ref - np.mean(chr_ref, axis=1, keepdims=True)) / (np.std(chr_ref, axis=1, keepdims=True) + 1e-8)
+    cp_z = (chr_prac - np.mean(chr_prac, axis=1, keepdims=True)) / (np.std(chr_prac, axis=1, keepdims=True) + 1e-8)
+
+    F_ref = np.fft.rfft(cr_z, n=fft_len, axis=1)
+    F_prac_rev = np.fft.rfft(cp_z[:, ::-1], n=fft_len, axis=1)
+
+    best_corr_chr = np.full(total_len, -np.inf)
+    for shift in range(12):
+        idx_prac = (np.arange(12) - shift) % 12
+        c_avg = (
+            np.fft.irfft(np.sum(F_ref * F_prac_rev[idx_prac], axis=0), n=fft_len)[:total_len]
+            / 12.0
+        ) / norm_denom
+        best_corr_chr = np.maximum(best_corr_chr, c_avg)
+
+    lag_secs = lags * frame_time
+    early_bias = 1.0 - 0.12 * (np.abs(lag_secs) / max_offset_sec)
+    combined_corr = ((0.65 * corr_onset) + (0.35 * best_corr_chr)) * early_bias
+
+    valid_mask = np.abs(lag_secs) <= max_offset_sec
+    valid_lags = lags[valid_mask]
+    valid_scores = combined_corr[valid_mask]
+    return int(valid_lags[np.argmax(valid_scores)])
+
+
+def evaluate_onset_matching(ref_times, prac_times, tolerance_sec=0.100) -> dict:
+    matched_ref = np.zeros(len(ref_times), dtype=bool)
+    matched_prac = np.zeros(len(prac_times), dtype=bool)
+    signed_devs_ms = np.full(len(ref_times), np.nan)
+
+    if len(ref_times) > 0 and len(prac_times) > 0:
+        dist_matrix = np.abs(ref_times[:, None] - prac_times[None, :])
+        pairs = np.argwhere(dist_matrix <= tolerance_sec)
+        pairs = pairs[np.argsort(dist_matrix[pairs[:, 0], pairs[:, 1]])]
+        for r_idx, p_idx in pairs:
+            if not matched_ref[r_idx] and not matched_prac[p_idx]:
+                matched_ref[r_idx] = True
+                matched_prac[p_idx] = True
+                signed_devs_ms[r_idx] = (prac_times[p_idx] - ref_times[r_idx]) * 1000.0
+
+    tp = int(np.sum(matched_ref))
+    precision = tp / len(prac_times) if len(prac_times) > 0 else 0.0
+    recall = tp / len(ref_times) if len(ref_times) > 0 else 0.0
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    mean_abs_dev = float(np.nanmean(np.abs(signed_devs_ms))) if tp > 0 else 0.0
+
+    return {
+        "precision": round(precision, 4),
+        "recall": round(recall, 4),
+        "f1_score": round(f1, 4),
+        "mean_dev_ms": round(mean_abs_dev, 2),
+        "matched_ref_flags": matched_ref,
+        "signed_devs_ms": signed_devs_ms,
+    }
+
+
+def analyze_practice_against_reference(
+    ref_stems: dict,
+    prac_stems: dict,
+    bpm: float,
+    ref_key_str: str,
+    prac_key_info: dict,
+    sr: int = TARGET_SR,
+    hop_length: int = HOP_LENGTH,
+) -> dict:
+    """
+    วิเคราะห์รอบซ้อมเทียบกับเพลงต้นฉบับ (V4 Production):
+    1) FFT Sync + Band-Constrained DTW
+    2) ตรวจคีย์รวม (Global Key Check)
+    3) สร้าง Smart Highlights ครบ 3 ประเภท: Tempo / Precision / Key
+    """
+    frame_time = hop_length / sr
+    ref_feat = extract_alignment_features(ref_stems, hop_length)
+    prac_feat = extract_alignment_features(prac_stems, hop_length)
+
+    env_ref, chr_ref = ref_feat["onset_env"], ref_feat["chroma"]
+    env_prac, chr_prac = prac_feat["onset_env"], prac_feat["chroma"]
+
+    best_lag = find_fast_constrained_lag(env_ref, chr_ref, env_prac, chr_prac, frame_time, max_offset_sec=55.0)
+    global_offset_sec = best_lag * frame_time
+
+    if best_lag >= 0:
+        ref_start_frame, prac_start_frame = best_lag, 0
+    else:
+        ref_start_frame, prac_start_frame = 0, abs(best_lag)
+
+    overlap_frames = min(len(env_ref) - ref_start_frame, len(env_prac) - prac_start_frame)
+    overlap_sec = overlap_frames * frame_time
+
+    env_ref_ov = env_ref[ref_start_frame : ref_start_frame + overlap_frames]
+    env_prac_ov = env_prac[prac_start_frame : prac_start_frame + overlap_frames]
+    chr_ref_ov = chr_ref[:, ref_start_frame : ref_start_frame + overlap_frames]
+    chr_prac_ov = chr_prac[:, prac_start_frame : prac_start_frame + overlap_frames]
+    rms_ref_p_ov = ref_feat["rms_perc"][ref_start_frame : ref_start_frame + overlap_frames]
+    rms_prac_p_ov = prac_feat["rms_perc"][prac_start_frame : prac_start_frame + overlap_frames]
+
+    # Band-Constrained DTW
+    feat_ref = np.vstack([librosa.util.normalize(env_ref_ov), chr_ref_ov])
+    feat_prac = np.vstack([librosa.util.normalize(env_prac_ov), chr_prac_ov])
+
+    _, wp = librosa.sequence.dtw(
+        X=feat_ref[:, ::2],
+        Y=feat_prac[:, ::2],
+        metric="cosine",
+        band_rad=0.06,
+    )
+    wp = wp[::-1] * 2
+    dtw_time_ref = wp[:, 0] * frame_time
+    dtw_time_prac = wp[:, 1] * frame_time
+
+    unique_prac_t, inv_idx = np.unique(dtw_time_prac, return_inverse=True)
+    mean_ref_t = np.bincount(inv_idx, weights=dtw_time_ref) / np.bincount(inv_idx)
+    raw_drift = mean_ref_t - unique_prac_t
+    smooth_win = max(5, int(6.0 / (frame_time * 2)))
+    bounded_drift = np.clip(
+        ndimage.uniform_filter1d(raw_drift, size=smooth_win, mode="nearest"),
+        -0.35,
+        0.35,
+    )
+
+    # ปรับเกณฑ์ Tolerance ตามจังหวะ BPM (เพลงช้า 65-75 BPM ยืดหยุ่นได้ถึง 125ms, เพลงเร็วคุมเข้มที่ 100ms)
+    safe_bpm = max(40.0, float(bpm or 120.0))
+    beat_sec = 60.0 / safe_bpm
+    adaptive_tol_sec = max(0.100, min(0.125, beat_sec * 0.14))
+    wait_frames = max(1, int((beat_sec * 0.25) / frame_time))
+
+    ref_peaks = librosa.onset.onset_detect(
+        onset_envelope=env_ref_ov, sr=sr, hop_length=hop_length, wait=wait_frames, backtrack=False
+    )
+    prac_peaks = librosa.onset.onset_detect(
+        onset_envelope=env_prac_ov, sr=sr, hop_length=hop_length, wait=wait_frames, backtrack=False
+    )
+
+    ref_times = ref_peaks * frame_time
+    raw_prac_times = prac_peaks * frame_time
+    warped_prac_times = raw_prac_times + np.interp(raw_prac_times, unique_prac_t, bounded_drift)
+
+    res_linear = evaluate_onset_matching(ref_times, raw_prac_times, tolerance_sec=adaptive_tol_sec)
+    res_dtw = evaluate_onset_matching(ref_times, warped_prac_times, tolerance_sec=adaptive_tol_sec)
+    best_res = res_dtw if res_dtw["f1_score"] >= res_linear["f1_score"] else res_linear
+
+    # ตรวจสอบคีย์รวม (Global Key Mismatch Check)
+    ref_root, ref_mode = normalize_key_label(ref_key_str)
+    ref_key_display = format_key_display(ref_root, ref_mode)
+    prac_root, prac_mode = prac_key_info["root"], prac_key_info["mode"]
+    semi_diff = semitone_distance(ref_root, prac_root)
+    is_key_match = (ref_root == prac_root) and (ref_mode == prac_mode)
+
+    highlights = []
+
+    # 1) แจ้งเตือนหมวด Key หากคีย์รวมของรอบซ้อมไม่ตรงกับเพลงต้นฉบับ
+    if not is_key_match:
+        if semi_diff == 0 and ref_mode != prac_mode:
+            detail_msg = f"โหมดสเกลไม่ตรงกัน (เล่นเป็น {prac_key_info['display_key']} แต่ต้นฉบับคือ {ref_key_display})"
+        elif semi_diff > 0:
+            detail_msg = f"เล่นสูงกว่าคีย์ต้นฉบับ +{semi_diff} ครึ่งเสียง (ตรวจพบ {prac_key_info['display_key']} จากต้นฉบับ {ref_key_display})"
+        else:
+            detail_msg = f"เล่นต่ำกว่าคีย์ต้นฉบับ {semi_diff} ครึ่งเสียง (ตรวจพบ {prac_key_info['display_key']} จากต้นฉบับ {ref_key_display})"
+
+        highlights.append({
+            "timestamp_str": "00:00",
+            "time_seconds": 0.0,
+            "end_seconds": min(8.0, prac_feat["raw_duration_sec"]),
+            "error_type": "Key",
+            "severity": 99.0,
+            "description": f"คีย์รวมของรอบซ้อมไม่ตรงกับต้นฉบับ: {detail_msg}",
+        })
+
+    # 2) วิเคราะห์รายช่วงเวลา (Sliding Window 4s, Hop 2s) สำหรับ Tempo / Precision / Key รายจุด
+    WIN_SEC, HOP_SEC = 4.0, 2.0
+    # ปรับ Threshold ตามผลเทียบกับสมาชิกวง (60% สำหรับเพลงทั่วไป, 65% สำหรับเพลงช้า เพื่อลด False Positive)
+    error_thresh = 0.65 if safe_bpm < 80 else 0.60
+    MAX_SEGMENT_SEC = 16.0
+
+    clip_base_offset = (prac_start_frame * frame_time) + prac_feat["leading_trim_sec"]
+    mean_ref_rms = float(np.mean(rms_ref_p_ov)) + 1e-8
+    mean_prac_rms = float(np.mean(rms_prac_p_ov)) + 1e-8
+
+    raw_window_events = []
+    for w_start in np.arange(0, max(0.1, overlap_sec - WIN_SEC + 0.1), HOP_SEC):
+        w_end = min(overlap_sec, w_start + WIN_SEC)
+        f0, f1 = int(w_start / frame_time), int(w_end / frame_time)
+        if f1 <= f0:
+            continue
+
+        in_win = (ref_times >= w_start) & (ref_times < w_end)
+        total_in_win = int(np.sum(in_win))
+
+        missed_in_win = int(np.sum(~best_res["matched_ref_flags"][in_win])) if total_in_win > 0 else 0
+        error_ratio = (missed_in_win / total_in_win) if total_in_win >= 2 else 0.0
+
+        win_devs = best_res["signed_devs_ms"][in_win] if total_in_win > 0 else np.array([])
+        valid_devs = win_devs[~np.isnan(win_devs)]
+        avg_signed_ms = float(np.mean(valid_devs)) if len(valid_devs) > 0 else 0.0
+
+        # เช็กความคล้ายของคอร์ดและโน้ต (Harmonic / Pitch Similarity)
+        c1 = np.mean(chr_ref_ov[:, f0:f1], axis=1)
+        c2 = np.mean(chr_prac_ov[:, f0:f1], axis=1)
+        harm_sim = float(np.dot(c1, c2) / ((np.linalg.norm(c1) * np.linalg.norm(c2)) + 1e-8))
+
+        # เช็กจังหวะหยุดเล่นกลางเพลง (Energy Dropout เช่น กลองหยุดกลางเพลง / ลืมท่อน)
+        ref_rel_energy = float(np.mean(rms_ref_p_ov[f0:f1])) / mean_ref_rms
+        prac_rel_energy = float(np.mean(rms_prac_p_ov[f0:f1])) / mean_prac_rms
+        is_dropout = (ref_rel_energy > 0.75) and (prac_rel_energy < 0.22)
+
+        abs_start = w_start + clip_base_offset
+        abs_end = w_end + clip_base_offset
+
+        if is_dropout:
+            raw_window_events.append({
+                "start_sec": abs_start,
+                "end_sec": abs_end,
+                "error_type": "Precision",
+                "severity": 90.0,
+                "avg_dev_ms": avg_signed_ms,
+                "harm_sim": harm_sim,
+                "reason": "dropout",
+            })
+        elif error_ratio >= error_thresh:
+            # แยกระหว่าง Tempo (เร่ง/หน่วงชัดเจนเกิน ±20ms) กับ Precision (เข้าท่อนพลาด/ตีหลุด)
+            if abs(avg_signed_ms) >= 20.0:
+                raw_window_events.append({
+                    "start_sec": abs_start,
+                    "end_sec": abs_end,
+                    "error_type": "Tempo",
+                    "severity": error_ratio * 100.0,
+                    "avg_dev_ms": avg_signed_ms,
+                    "harm_sim": harm_sim,
+                    "reason": "rush" if avg_signed_ms < 0 else "drag",
+                })
+            else:
+                raw_window_events.append({
+                    "start_sec": abs_start,
+                    "end_sec": abs_end,
+                    "error_type": "Precision",
+                    "severity": error_ratio * 100.0,
+                    "avg_dev_ms": avg_signed_ms,
+                    "harm_sim": harm_sim,
+                    "reason": "missed_onsets",
+                })
+        elif is_key_match and harm_sim < 0.70 and float(np.linalg.norm(c2)) > 0.15:
+            # คีย์รวมตรง แต่ช่วงนี้คอร์ดหรือโน้ตร้องเพี้ยน (เหมือนคอมเมนต์ "กีตาร์หลุดโน้ต / นักร้องเพี้ยนปลาย")
+            raw_window_events.append({
+                "start_sec": abs_start,
+                "end_sec": abs_end,
+                "error_type": "Key",
+                "severity": (1.0 - harm_sim) * 100.0,
+                "avg_dev_ms": avg_signed_ms,
+                "harm_sim": harm_sim,
+                "reason": "pitch_drift",
+            })
+
+    # รวมช่วงเวลาที่ติดกันและเป็นหมวดเดียวกัน (Merge Adjacent Windows <= 16s)
+    merged_events = []
+    for ev in raw_window_events:
+        if not merged_events:
+            merged_events.append(ev.copy())
+        else:
+            prev = merged_events[-1]
+            if (
+                prev["error_type"] == ev["error_type"]
+                and ev["start_sec"] <= prev["end_sec"] + 0.5
+                and (ev["end_sec"] - prev["start_sec"]) <= MAX_SEGMENT_SEC
+            ):
+                prev["end_sec"] = max(prev["end_sec"], ev["end_sec"])
+                if ev["severity"] > prev["severity"]:
+                    prev["severity"] = ev["severity"]
+                    prev["avg_dev_ms"] = ev["avg_dev_ms"]
+                    prev["reason"] = ev["reason"]
+                prev["harm_sim"] = min(prev["harm_sim"], ev["harm_sim"])
+            else:
+                merged_events.append(ev.copy())
+
+    # คัดเฉพาะจุดที่สำคัญที่สุดสูงสุด 8 จุด เพื่อให้สมาชิกวงไล่แก้ได้ตรงจุด
+    merged_events.sort(key=lambda x: x["severity"], reverse=True)
+    top_events = sorted(merged_events[:8], key=lambda x: x["start_sec"])
+
+    for ev in top_events:
+        t_range = f"{format_mmss(ev['start_sec'])} - {format_mmss(ev['end_sec'])}"
+        if ev["reason"] == "dropout":
+            desc = f"ช่วง {t_range}: สัญญาณเครื่องดนตรี/จังหวะขาดหายไปชั่วขณะ (อาจหยุดเล่นกลางท่อนหรือเข้าท่อนไม่ทัน)"
+        elif ev["reason"] == "rush":
+            desc = f"ช่วง {t_range}: เล่นเร็วกว่าจังหวะต้นฉบับเฉลี่ย ~{abs(ev['avg_dev_ms']):.0f}ms (Rush / จังหวะเร่ง)"
+        elif ev["reason"] == "drag":
+            desc = f"ช่วง {t_range}: เล่นช้ากว่าจังหวะต้นฉบับเฉลี่ย ~{abs(ev['avg_dev_ms']):.0f}ms (Drag / จังหวะหน่วง)"
+        elif ev["reason"] == "pitch_drift":
+            desc = f"ช่วง {t_range}: คอร์ดหรือระดับเสียงร้องเพี้ยนจากแนวทำนองต้นฉบับ (ความสอดคล้องโน้ต {ev['harm_sim']*100:.0f}%)"
+        else:
+            desc = f"ช่วง {t_range}: น้ำหนักการตีหรือจังหวะเข้าโน้ตไม่ตรงกับต้นฉบับ ({ev['severity']:.0f}% ของโน้ตในช่วงนี้)"
+
+        highlights.append({
+            "timestamp_str": format_mmss(ev["start_sec"]),
+            "time_seconds": round(ev["start_sec"], 2),
+            "end_seconds": round(ev["end_sec"], 2),
+            "error_type": ev["error_type"],
+            "severity": round(ev["severity"], 1),
+            "description": desc,
+        })
+
+    # คำนวณคะแนนภาพรวม (0 - 100%)
+    raw_acc = best_res["f1_score"] * 100.0
+    # ปรับสเกลให้อ่านเข้าใจง่ายสำหรับนักดนตรี และหักคะแนนหากเล่นผิดคีย์ทั้งเพลง
+    scaled_acc = min(100.0, raw_acc * 1.35)
+    if not is_key_match:
+        scaled_acc = max(0.0, scaled_acc - 15.0)
+
+    bpm_stability = max(0.0, min(100.0, 100.0 - (best_res["mean_dev_ms"] * 0.65)))
+    total_hl_sec = sum(max(2.0, h["end_seconds"] - h["time_seconds"]) for h in highlights)
+    clip_dur = prac_feat["raw_duration_sec"]
+    time_saved_pct = max(0.0, (1.0 - (total_hl_sec / clip_dur)) * 100.0) if clip_dur > 0 else 0.0
+
+    return {
+        "accuracy_score": round(scaled_acc, 1),
+        "bpm_stability": round(bpm_stability, 1),
+        "tempo_deviation_score": round(bpm_stability, 1),
+        "mean_dev_ms": best_res["mean_dev_ms"],
+        "f1_linear": res_linear["f1_score"],
+        "f1_dtw": best_res["f1_score"],
+        "global_offset_sec": round(global_offset_sec, 3),
+        "time_saved_pct": round(time_saved_pct, 1),
+        "detected_key": prac_key_info["display_key"],
+        "reference_key": ref_key_display,
+        "key_match": is_key_match,
+        "key_confidence": prac_key_info["confidence"],
+        "key_algorithm": prac_key_info["algorithm"],
+        "highlights": highlights,
+    }
+
+
+def analyze_practice_solo(prac_stems: dict, bpm: float, ref_key_str: str, prac_key_info: dict) -> dict:
+    """กรณีซ้อมอิสระที่ยังไม่มีไฟล์เพลงต้นฉบับอ้างอิง"""
+    sr = prac_stems["sr"]
+    y_perc = prac_stems["trim_percussive"]
+    y_harm = prac_stems["trim_harmonic"]
+    safe_bpm = max(40.0, float(bpm or 120.0))
+
+    onset_env = librosa.onset.onset_strength(y=y_perc, sr=sr, hop_length=HOP_LENGTH)
+    _, beat_frames = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=HOP_LENGTH, bpm=safe_bpm)
+    beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=HOP_LENGTH)
+
+    if len(beat_times) >= 4:
+        intervals = np.diff(beat_times)
+        expected_interval = 60.0 / safe_bpm
+        dev_ms = float(np.mean(np.abs(intervals - expected_interval)) * 1000.0)
+    else:
+        dev_ms = 35.0
+
+    ref_root, ref_mode = normalize_key_label(ref_key_str)
+    ref_key_display = format_key_display(ref_root, ref_mode)
+    is_key_match = (ref_root == prac_key_info["root"]) and (ref_mode == prac_key_info["mode"])
+
+    highlights = []
+    if not is_key_match:
+        highlights.append({
+            "timestamp_str": "00:00",
+            "time_seconds": 0.0,
+            "end_seconds": min(8.0, prac_stems["duration_sec"]),
+            "error_type": "Key",
+            "severity": 95.0,
+            "description": f"คีย์ที่เล่นไม่ตรงกับคีย์อ้างอิงที่ตั้งไว้: ตรวจพบ {prac_key_info['display_key']} (คีย์เป้าหมายคือ {ref_key_display})",
+        })
+
+    # ตรวจช่วงจังหวะแกว่งเทียบกับ Metronome BPM
+    if len(beat_times) >= 8:
+        expected_step = 60.0 / safe_bpm
+        for idx in range(0, len(beat_times) - 4, 4):
+            local_step = float(np.mean(np.diff(beat_times[idx : idx + 5])))
+            diff_ms = (local_step - expected_step) * 1000.0
+            if abs(diff_ms) > 45.0:
+                t_sec = float(beat_times[idx])
+                label = "ช้าลง (Drag)" if diff_ms > 0 else "เร็วขึ้น (Rush)"
+                highlights.append({
+                    "timestamp_str": format_mmss(t_sec),
+                    "time_seconds": round(t_sec, 2),
+                    "end_seconds": round(t_sec + 4.0, 2),
+                    "error_type": "Tempo",
+                    "severity": min(95.0, abs(diff_ms)),
+                    "description": f"ช่วง {format_mmss(t_sec)}: จังหวะเริ่ม{label} จากค่า Metronome {int(safe_bpm)} BPM ประมาณ {abs(diff_ms):.0f}ms",
+                })
+                if len(highlights) >= 6:
+                    break
+
+    stability = max(0.0, min(100.0, 100.0 - dev_ms * 0.7))
+    accuracy = stability if is_key_match else max(0.0, stability - 15.0)
+
+    return {
+        "accuracy_score": round(accuracy, 1),
+        "bpm_stability": round(stability, 1),
+        "tempo_deviation_score": round(stability, 1),
+        "mean_dev_ms": round(dev_ms, 2),
+        "f1_linear": 0.0,
+        "f1_dtw": 0.0,
+        "global_offset_sec": 0.0,
+        "time_saved_pct": 80.0,
+        "detected_key": prac_key_info["display_key"],
+        "reference_key": ref_key_display,
+        "key_match": is_key_match,
+        "key_confidence": prac_key_info["confidence"],
+        "key_algorithm": prac_key_info["algorithm"],
+        "highlights": highlights,
+    }
+
+
+def process_practice_session(session: dict):
+    session_id = session["id"]
+    media_url = session.get("media_url")
+    song_id = session.get("song_id")
+    session_title = session.get("title") or session.get("session_title") or "รอบซ้อม"
+
+    print(f"\n=======================================================")
+    print(f"🎸 [Practice Analysis] กำลังวิเคราะห์รอบซ้อม: \"{session_title}\" ({session_id[:8]})")
+
+    if not media_url:
+        mark_session_failed(session_id, "ไม่พบไฟล์บันทึกการซ้อม")
+        return
+
+    prac_temp = None
+    ref_temp = None
+    try:
+        # 1. โหลดและบังคับแยกเสียงคลิปซ้อมก่อนเสมอ (Separation-First)
+        print("⏳ ขั้นที่ 1: ดาวน์โหลดและแยกเสียงคลิปซ้อม 7 แทร็ก (HPSS + Mid-Side)...")
+        prac_temp = download_audio_to_temp_file(media_url)
+        prac_stems = separate_audio_7_stems(prac_temp, sr=TARGET_SR)
+
+        # 2. วิเคราะห์คีย์ของคลิปซ้อมด้วย Essentia/HPCP + Tonnetz Multi-Stem
+        print("⏳ ขั้นที่ 2: วิเคราะห์คีย์จริงของคลิปซ้อม (Essentia/HPCP Multi-Stem)...")
+        prac_key_info = detect_key_multi_stem(prac_stems, source_type="rehearsal", temp_file_path=prac_temp)
+        print(f"🎹 คีย์ที่ตรวจพบในรอบซ้อม: {prac_key_info['display_key']} (Confidence: {prac_key_info['confidence']})")
+
+        # 3. ดึงข้อมูลเพลงต้นฉบับ (ถ้ามี) และบังคับแยกเสียงต้นฉบับก่อนเทียบ
+        song_data = None
+        if song_id:
+            res_song = supabase.table("songs").select("*").eq("id", song_id).maybe_single().execute()
+            song_data = res_song.data
+
+        bpm = float(session.get("bpm") or (song_data.get("bpm") if song_data else 120) or 120)
+        ref_key_str = (song_data.get("key_signature") if song_data else None) or session.get("key_signature") or "C"
+
+        if song_data and song_data.get("reference_audio_url"):
+            # ถ้าเพลงต้นฉบับยังไม่ถูกแยกเสียง ให้แยกเสียงเพลงต้นฉบับก่อนเสมอ
+            if song_data.get("reference_status") != "separated":
+                process_song_separation(song_data)
+                res_song = supabase.table("songs").select("*").eq("id", song_id).maybe_single().execute()
+                song_data = res_song.data or song_data
+                ref_key_str = song_data.get("key_signature") or ref_key_str
+
+            print("⏳ ขั้นที่ 3: โหลดแทร็กเพลงต้นฉบับและเปรียบเทียบจังหวะ/คีย์ (FFT + Bounded DTW)...")
+            ref_temp = download_audio_to_temp_file(song_data["reference_audio_url"])
+            ref_stems = separate_audio_7_stems(ref_temp, sr=TARGET_SR)
+
+            analysis = analyze_practice_against_reference(
+                ref_stems=ref_stems,
+                prac_stems=prac_stems,
+                bpm=bpm,
+                ref_key_str=ref_key_str,
+                prac_key_info=prac_key_info,
+            )
+        else:
+            print("⏳ ขั้นที่ 3: วิเคราะห์รอบซ้อมอิสระเทียบกับ BPM และคีย์เป้าหมาย...")
+            analysis = analyze_practice_solo(
+                prac_stems=prac_stems,
+                bpm=bpm,
+                ref_key_str=ref_key_str,
+                prac_key_info=prac_key_info,
+            )
+
+        # 4. ล้าง Smart Highlights เก่าของเซสชันนี้ (ถ้ามี) แล้วบันทึกชุดใหม่ลงฐานข้อมูล
+        supabase.table("smart_highlights").delete().eq("session_id", session_id).execute()
+
+        if analysis["highlights"]:
+            rows_to_insert = [
+                {
+                    "session_id": session_id,
+                    "timestamp_str": h["timestamp_str"],
+                    "time_seconds": h["time_seconds"],
+                    "error_type": h["error_type"],
+                    "description": h["description"],
+                }
+                for h in analysis["highlights"]
+            ]
+            supabase.table("smart_highlights").insert(rows_to_insert).execute()
+
+        # 5. อัปเดตผลวิเคราะห์ลงตาราง practice_sessions
+        telemetry_json = {
+            "detected_key": analysis["detected_key"],
+            "reference_key": analysis["reference_key"],
+            "key_match": analysis["key_match"],
+            "key_confidence": analysis["key_confidence"],
+            "key_algorithm": analysis["key_algorithm"],
+            "mean_dev_ms": analysis["mean_dev_ms"],
+            "f1_linear": analysis["f1_linear"],
+            "f1_dtw": analysis["f1_dtw"],
+            "global_offset_sec": analysis["global_offset_sec"],
+            "time_saved_pct": analysis["time_saved_pct"],
+        }
+
+        supabase.table("practice_sessions").update({
+            "accuracy": analysis["accuracy_score"],
+            "accuracy_score": analysis["accuracy_score"],
+            "bpm_stability": analysis["bpm_stability"],
+            "tempo_deviation_score": analysis["tempo_deviation_score"],
+            "flagged_errors_count": len(analysis["highlights"]),
+            "warping_path_json": telemetry_json,
+            "status": "completed",
+        }).eq("id", session_id).execute()
+
+        print(
+            f"✅ วิเคราะห์เสร็จสมบูรณ์! Accuracy: {analysis['accuracy_score']}% | "
+            f"Key: {analysis['detected_key']} (Match: {analysis['key_match']}) | "
+            f"Highlights: {len(analysis['highlights'])} จุด"
+        )
+
+    except Exception as e:
+        print(f"❌ เกิดข้อผิดพลาดในการวิเคราะห์รอบซ้อม: {e}")
+        mark_session_failed(session_id, str(e))
+    finally:
+        for p in [prac_temp, ref_temp]:
+            if p and os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+
+def mark_session_failed(session_id: str, reason: str = ""):
+    FAILED_SESSION_IDS.add(session_id)
+    try:
+        supabase.table("practice_sessions").update({
+            "status": "failed",
+            "warping_path_json": {"error": reason},
+        }).eq("id", session_id).execute()
+    except Exception:
+        pass
+
+
+# ==============================================================================
+# 6. FastAPI Server (รองรับการสั่งวิเคราะห์ทันทีจากหน้าเว็บ localhost:8000)
+#    ควบคู่กับ Background Queue Worker ที่คอยดึงงานอัตโนมัติ
+# ==============================================================================
+def background_queue_loop():
+    print("🔄 [Background Queue Worker] เริ่มเฝ้าติดตามคิวเพลงและรอบซ้อมจาก Supabase...")
     while True:
         try:
-            song_res = supabase.table("songs") \
-                .select("*") \
-                .eq("reference_status", "pending_separation") \
-                .limit(1) \
-                .execute()
+            with PROCESSING_LOCK:
+                # 1. ตรวจสอบคิวแยกเสียงเพลงต้นฉบับก่อนเสมอ
+                song_res = (
+                    supabase.table("songs")
+                    .select("*")
+                    .eq("reference_status", "pending_separation")
+                    .limit(1)
+                    .execute()
+                )
+                songs = [s for s in (song_res.data or []) if s["id"] not in FAILED_SONG_IDS]
+                if songs:
+                    process_song_separation(songs[0])
+                    continue
 
-            songs = song_res.data or []
-            valid_songs = [s for s in songs if s["id"] not in FAILED_SONG_IDS]
+                # 2. ตรวจสอบคิววิเคราะห์คลิปซ้อม
+                sess_res = (
+                    supabase.table("practice_sessions")
+                    .select("*")
+                    .eq("status", "pending_analysis")
+                    .limit(1)
+                    .execute()
+                )
+                sessions = [s for s in (sess_res.data or []) if s["id"] not in FAILED_SESSION_IDS]
+                if sessions:
+                    process_practice_session(sessions[0])
+                    continue
 
-            if valid_songs:
-                process_song_separation(valid_songs[0])
-                time.sleep(1)
-            else:
-                time.sleep(3)
-
-        except KeyboardInterrupt:
-            print("\n🛑 หยุดการทำงานของ Separation Worker เรียบร้อย")
-            break
+            time.sleep(2.5)
         except Exception as err:
-            print(f"⚠️ Worker Error: {err}")
+            print(f"⚠️ Queue Loop Warning: {err}")
+            time.sleep(4)
+
+
+def start_engine():
+    print("\n🎧 ===========================================================")
+    print("   A.X.O.N. Improviso — Smart Audio Analysis Engine V4")
+    print(f"   • Key Engine (Live)   : {'Essentia HPCP + Tonnetz' if HAS_ESSENTIA else 'HPCP Tuning-Compensated + Tonnetz (Win11 Ready)'}")
+    print("   • Key Engine (Studio) : Tonnetz Multi-Stem (100% Benchmark)")
+    print("   • Pipeline            : Mandatory 7-Stem Separation -> Sync -> 3-Pillar Error Tracking")
+    print("==============================================================\n")
+
+    worker_thread = threading.Thread(target=background_queue_loop, daemon=True)
+    worker_thread.start()
+
+    try:
+        import uvicorn
+        from fastapi import FastAPI, BackgroundTasks
+        from fastapi.middleware.cors import CORSMiddleware
+        from pydantic import BaseModel
+
+        app = FastAPI(title="A.X.O.N. Improviso Audio Engine")
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=["*"],
+            allow_credentials=True,
+            allow_methods=["*"],
+            allow_headers=["*"],
+        )
+
+        class TriggerPayload(BaseModel):
+            id: str
+
+        @app.get("/health")
+        def health_check():
+            return {"status": "online", "essentia": HAS_ESSENTIA}
+
+        @app.post("/api/process-session")
+        def trigger_session(payload: TriggerPayload, bg: BackgroundTasks):
+            def _run():
+                with PROCESSING_LOCK:
+                    res = supabase.table("practice_sessions").select("*").eq("id", payload.id).maybe_single().execute()
+                    if res.data and res.data.get("status") == "pending_analysis":
+                        process_practice_session(res.data)
+            bg.add_task(_run)
+            return {"queued": True, "session_id": payload.id}
+
+        @app.post("/api/process-song")
+        def trigger_song(payload: TriggerPayload, bg: BackgroundTasks):
+            def _run():
+                with PROCESSING_LOCK:
+                    res = supabase.table("songs").select("*").eq("id", payload.id).maybe_single().execute()
+                    if res.data:
+                        process_song_separation(res.data)
+            bg.add_task(_run)
+            return {"queued": True, "song_id": payload.id}
+
+        uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
+    except ImportError:
+        # หากไม่ได้ลง fastapi/uvicorn ให้รันลูปคิวอย่างเดียวได้ทันที
+        while True:
             time.sleep(5)
 
 
 if __name__ == "__main__":
-    start_separation_worker()
+    start_engine()

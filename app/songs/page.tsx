@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
+import { triggerSongSeparation } from '@/lib/api';
 import { useRouter } from 'next/navigation';
 import { 
   Plus, 
@@ -176,7 +177,8 @@ export default function SongsPage() {
           s.id === songId ? { ...s, reference_status: 'pending_separation' } : s
         )
       );
-      showToast('ส่งคำสั่งแยกเสียง HPSS เรียบร้อยแล้ว', 'success');
+      triggerSongSeparation(songId);
+      showToast('ส่งคำสั่งแยกเสียง HPSS และตรวจคีย์เพลงเรียบร้อยแล้ว', 'success');
     } catch (err: any) {
       showToast(`ไม่สามารถส่งคำสั่งแยกเสียงได้: ${err.message}`, 'error');
     }
