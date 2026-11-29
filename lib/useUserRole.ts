@@ -12,7 +12,7 @@ export interface UserProfileState {
   bandName: string;
   bandCode: string;
   isManager: boolean;
-  avatarUrl: string | null; // เพิ่มฟิลด์รูปโปรไฟล์
+  avatarUrl: string | null;
   loading: boolean;
 }
 
@@ -34,39 +34,77 @@ export function useUserRole() {
   useEffect(() => {
     async function fetchUserProfile() {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+
         if (!user) {
           setProfile((prev) => ({ ...prev, loading: false }));
           return;
         }
 
-        // ดึง avatar_url เพิ่มเติมจาก profiles
-        const { data: userProfile, error } = await supabase
-          .from('profiles')
-          .select(`
-            id,
-            full_name,
-            role,
-            instrument,
-            band_id,
-            avatar_url,
-            bands (
-              id,
-              name,
-              invite_code
-            )
-          `)
-          .eq('id', user.id)
-          .single();
+      // เปลี่ยนจาก .select('id, full_name, role, instrument, band_id, active_band_id, avatar_url')
+      const { data: userProfile, error } = await supabase
+        .from('profiles')
+        .select('*')
+        .eq('id', user.id)
+        .maybeSingle();
 
-        if (error || !userProfile) {
-          console.error('Fetch profile error:', error);
-          setProfile((prev) => ({ ...prev, loading: false }));
+      if (error) {
+        console.warn('Fetch profile warning:', error.code, error.message);
+        setProfile((prev) => ({ ...prev, loading: false }));
+        return;
+      }
+
+        // กรณีผู้ใช้ใหม่เพิ่งล็อกอินครั้งแรก (รอ OnboardingModal) ไม่ต้องขึ้น Error
+        if (!userProfile) {
+          setProfile((prev) => ({
+            ...prev,
+            userId: user.id,
+            userEmail: user.email || '',
+            userName:
+              (user.user_metadata as any)?.full_name ||
+              (user.user_metadata as any)?.name ||
+              'Musician',
+            avatarUrl: (user.user_metadata as any)?.avatar_url || null,
+            loading: false,
+          }));
           return;
         }
 
-        const bandData = (userProfile as any).bands;
-        const currentRole = userProfile.role as 'Band Manager' | 'Band Member';
+        // 2. ใช้ active_band_id เป็นหลัก ถ้าไม่มีให้ใช้ band_id เดิม
+        const effectiveBandId: string | null =
+          userProfile.active_band_id || userProfile.band_id || null;
+
+        let bandName = '';
+        let bandCode = '-';
+        let currentRole: 'Band Manager' | 'Band Member' =
+          userProfile.role === 'Band Manager' ? 'Band Manager' : 'Band Member';
+
+        if (effectiveBandId) {
+          const [{ data: bandData }, { data: membership }] = await Promise.all([
+            supabase
+              .from('bands')
+              .select('id, name, invite_code')
+              .eq('id', effectiveBandId)
+              .maybeSingle(),
+            supabase
+              .from('band_members')
+              .select('role')
+              .eq('band_id', effectiveBandId)
+              .eq('user_id', user.id)
+              .maybeSingle(),
+          ]);
+
+          if (bandData) {
+            bandName = bandData.name || '';
+            bandCode = bandData.invite_code || '-';
+          }
+
+          if (membership?.role) {
+            currentRole = membership.role === 'manager' ? 'Band Manager' : 'Band Member';
+          }
+        }
 
         setProfile({
           userId: user.id,
@@ -74,11 +112,12 @@ export function useUserRole() {
           userName: userProfile.full_name || 'Musician',
           userEmail: user.email || '',
           instrument: userProfile.instrument || 'กลองชุด (Drums)',
-          bandId: userProfile.band_id,
-          bandName: bandData?.name || 'ไม่มีสังกัดวง',
-          bandCode: bandData?.invite_code || '-',
+          bandId: effectiveBandId,
+          bandName,
+          bandCode,
           isManager: currentRole === 'Band Manager',
-          avatarUrl: (userProfile as any).avatar_url || (user.user_metadata as any)?.avatar_url || null,
+          avatarUrl:
+            userProfile.avatar_url || (user.user_metadata as any)?.avatar_url || null,
           loading: false,
         });
       } catch (err) {

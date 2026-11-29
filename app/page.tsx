@@ -3,19 +3,29 @@
 import React, { useState, useEffect } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
-import { 
-  Eye, 
-  EyeOff, 
-  Crown, 
-  Users, 
-  Music2, 
-  AlertCircle, 
-  CheckCircle2, 
-  Loader2, 
+import {
+  Eye,
+  EyeOff,
+  Crown,
+  Users,
+  Music2,
+  AlertCircle,
+  CheckCircle2,
+  Loader2,
   Sparkles,
-  Headphones
+  Headphones,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+
+const INSTRUMENT_OPTIONS = [
+  'กลองชุด (Drums)',
+  'กีตาร์โซโล่ (Lead Guitar)',
+  'กีตาร์คอร์ด (Rhythm Guitar)',
+  'เบส (Bass)',
+  'ร้องนำ (Lead Vocal)',
+  'คีย์บอร์ด (Keyboard)',
+  'อื่น ๆ (Extra)',
+];
 
 export default function LandingAuthPage() {
   const router = useRouter();
@@ -44,33 +54,72 @@ export default function LandingAuthPage() {
   const [inviteCode, setInviteCode] = useState('');
   const [instrument, setInstrument] = useState('กลองชุด (Drums)');
 
-  // 1. ตรวจสอบ Session เดิมอัตโนมัติ
+  const redirectByRole = async (userId: string) => {
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', userId)
+      .maybeSingle();
+
+    if (profile?.role === 'Band Manager') {
+      router.replace('/band');
+    } else {
+      router.replace('/practice');
+    }
+  };
+
+  // 1. ตรวจสอบ Session เดิม + รองรับ Callback หลังกลับมาจาก Google OAuth บน Vercel
   useEffect(() => {
+    let mounted = true;
+
+    // ดักจับ Error ที่อาจส่งกลับมาทาง URL หลัง Google OAuth
+    if (typeof window !== 'undefined') {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const oauthError =
+        searchParams.get('error_description') ||
+        hashParams.get('error_description') ||
+        searchParams.get('error') ||
+        hashParams.get('error');
+
+      if (oauthError) {
+        setErrorMessage(`เข้าสู่ระบบด้วย Google ไม่สำเร็จ: ${decodeURIComponent(oauthError)}`);
+      }
+    }
+
     const checkActiveSession = async () => {
       try {
-        const { data: { session } } = await supabase.auth.getSession();
-        if (session?.user) {
-          const { data: profile } = await supabase
-            .from('profiles')
-            .select('role')
-            .eq('id', session.user.id)
-            .maybeSingle();
+        const {
+          data: { session },
+        } = await supabase.auth.getSession();
 
-          if (profile?.role === 'Band Manager') {
-            router.replace('/band');
-          } else {
-            router.replace('/practice');
-          }
+        if (session?.user && mounted) {
+          await redirectByRole(session.user.id);
           return;
         }
       } catch (err) {
         console.error('Session verification error:', err);
       } finally {
-        setCheckingSession(false);
+        if (mounted) setCheckingSession(false);
       }
     };
 
     checkActiveSession();
+
+    // ดักจับจังหวะที่ Supabase แลก Token จาก Google OAuth สำเร็จ
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_IN' && session?.user && mounted) {
+        setCheckingSession(true);
+        await redirectByRole(session.user.id);
+      }
+    });
+
+    return () => {
+      mounted = false;
+      subscription.unsubscribe();
+    };
   }, [router]);
 
   // ดักจับและแปลง Error จาก Supabase เป็นภาษาไทยที่ชัดเจน
@@ -114,6 +163,7 @@ export default function LandingAuthPage() {
           throw new Error('กรุณาระบุชื่อวงดนตรีของคุณ');
         }
 
+        const selectedInstrument = instrument || 'อื่น ๆ (Extra)';
         let isRegisteredSuccessfully = false;
 
         // ขั้นที่ 1: ลงทะเบียนผ่าน Server API Route เพื่อ Bypass Email Rate Limit
@@ -126,7 +176,7 @@ export default function LandingAuthPage() {
               password: password,
               fullName: name.trim(),
               role: registerRole,
-              instrument,
+              instrument: selectedInstrument,
               bandName,
               inviteCode,
             }),
@@ -140,7 +190,10 @@ export default function LandingAuthPage() {
             throw new Error(apiData.error);
           }
         } catch (apiErr: any) {
-          if (!apiErr.message?.includes('MISSING_SERVICE_ROLE_KEY') && !apiErr.message?.includes('Failed to fetch')) {
+          if (
+            !apiErr.message?.includes('MISSING_SERVICE_ROLE_KEY') &&
+            !apiErr.message?.includes('Failed to fetch')
+          ) {
             throw apiErr;
           }
         }
@@ -172,7 +225,7 @@ export default function LandingAuthPage() {
               data: {
                 full_name: name.trim(),
                 role: registerRole,
-                instrument: registerRole === 'Band Manager' ? 'Band Manager' : instrument,
+                instrument: selectedInstrument,
               },
             },
           });
@@ -205,13 +258,27 @@ export default function LandingAuthPage() {
                 id: userId,
                 full_name: name.trim(),
                 role: registerRole,
-                instrument: registerRole === 'Band Manager' ? 'Band Manager' : instrument,
+                instrument: selectedInstrument,
                 band_id: targetBandId,
+                active_band_id: targetBandId,
               },
               { onConflict: 'id' }
             );
 
           if (profileUpsertError) throw profileUpsertError;
+
+          // บันทึกลงตาราง band_members เพื่อรองรับระบบอยู่หลายวง
+          if (targetBandId) {
+            await supabase.from('band_members').upsert(
+              {
+                band_id: targetBandId,
+                user_id: userId,
+                role: registerRole === 'Band Manager' ? 'manager' : 'member',
+                instrument: selectedInstrument,
+              },
+              { onConflict: 'band_id,user_id' }
+            );
+          }
         }
 
         // ขั้นที่ 3: สั่ง Sign In ทันที เพื่อสร้าง Session ให้ผู้ใช้งาน
@@ -232,7 +299,6 @@ export default function LandingAuthPage() {
         setTimeout(() => {
           router.push(registerRole === 'Band Manager' ? '/band' : '/practice');
         }, 700);
-
       } else {
         // --- เข้าสู่ระบบ (Sign In) ---
         const { data: loginData, error: loginError } = await supabase.auth.signInWithPassword({
@@ -264,15 +330,21 @@ export default function LandingAuthPage() {
     }
   };
 
-  // 3. เข้าสู่ระบบด้วย Google OAuth ผ่าน Supabase
+  // 3. เข้าสู่ระบบด้วย Google OAuth ผ่าน Supabase (รองรับทั้ง localhost และ Vercel)
   const handleGoogleSignIn = async () => {
     try {
       setLoading(true);
       setErrorMessage('');
+      const redirectUrl = `${window.location.origin}/`;
+
       const { error } = await supabase.auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: `${typeof window !== 'undefined' ? window.location.origin : ''}/practice`,
+          redirectTo: redirectUrl,
+          queryParams: {
+            access_type: 'offline',
+            prompt: 'select_account',
+          },
         },
       });
       if (error) throw error;
@@ -286,7 +358,9 @@ export default function LandingAuthPage() {
     return (
       <div className="min-h-screen w-full bg-[#08090D] flex flex-col items-center justify-center text-white">
         <div className="w-12 h-12 border-3 border-[#FF2E63] border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-xs text-slate-400 font-mono tracking-widest uppercase">Initializing A.X.O.N. Studio...</p>
+        <p className="text-xs text-slate-400 font-mono tracking-widest uppercase">
+          Initializing A.X.O.N. Studio...
+        </p>
       </div>
     );
   }
@@ -298,10 +372,9 @@ export default function LandingAuthPage() {
       <div className="absolute bottom-10 right-0 w-96 h-96 bg-[#FF007A]/10 rounded-full blur-[160px] pointer-events-none" />
 
       <div className="relative z-10 w-full max-w-6xl grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-center">
-        
-        {/* Onboarding Visual Card ฝั่งซ้าย (ปรับข้อความกระชับและนำกรอบเทคนิคออก) */}
+        {/* Onboarding Visual Card ฝั่งซ้าย */}
         <div className="hidden lg:flex lg:col-span-6 flex-col justify-between h-[680px] bg-[#10121A] border border-[#1E2230] rounded-[36px] p-8 sm:p-10 relative overflow-hidden shadow-2xl">
-          <div 
+          <div
             className="absolute inset-0 bg-cover bg-center opacity-40 mix-blend-luminosity scale-105"
             style={{
               backgroundImage: `url('https://images.unsplash.com/photo-1511671782779-c97d3d27a1d4?auto=format&fit=crop&w=1200&q=80')`,
@@ -319,10 +392,14 @@ export default function LandingAuthPage() {
                   fill
                   priority
                   className="object-contain"
-                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none';
+                  }}
                 />
               </div>
-              <span className="text-xl font-black tracking-widest text-[#FF2E63] font-sans">AXON</span>
+              <span className="text-xl font-black tracking-widest text-[#FF2E63] font-sans">
+                AXON
+              </span>
             </div>
             <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-[#181B26]/80 backdrop-blur-md border border-[#262B3D] text-[11px] text-slate-300">
               <Headphones className="w-3.5 h-3.5 text-[#FF2E63]" />
@@ -342,7 +419,8 @@ export default function LandingAuthPage() {
                 <span className="text-[#FF2E63]">Smart Music Assistant</span>
               </h2>
               <p className="text-sm text-slate-300 font-light max-w-md leading-relaxed pt-1">
-                เว็บแอปพลิเคชันผู้ช่วยซ้อมดนตรีอัจฉริยะสำหรับนักดนตรีและวงดนตรี บันทึกการซ้อม วิเคราะห์ความแม่นยำของจังหวะและระดับเสียง พร้อมระบบติดตามสถิติพัฒนาการแบบครบวงจร
+                เว็บแอปพลิเคชันผู้ช่วยซ้อมดนตรีอัจฉริยะสำหรับนักดนตรีและวงดนตรี บันทึกการซ้อม
+                วิเคราะห์ความแม่นยำของจังหวะและระดับเสียง พร้อมระบบติดตามสถิติพัฒนาการแบบครบวงจร
               </p>
             </div>
 
@@ -358,18 +436,19 @@ export default function LandingAuthPage() {
         {/* Card ฟอร์ม Login / Sign Up ฝั่งขวา */}
         <div className="w-full lg:col-span-6 max-w-md mx-auto">
           <div className="bg-[#10121A]/90 backdrop-blur-2xl border border-[#1E2230] rounded-[36px] p-6 sm:p-9 shadow-2xl relative">
-            
             {/* Header Title Bar */}
             <div className="text-center sm:text-left mb-6">
               <div className="lg:hidden flex justify-center mb-3">
-                <span className="text-2xl font-black tracking-widest text-[#FF2E63] font-sans">AXON</span>
+                <span className="text-2xl font-black tracking-widest text-[#FF2E63] font-sans">
+                  AXON
+                </span>
               </div>
               <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-white">
                 {isRegister ? 'Sign Up To Your Account.' : 'Login Now To Your Account.'}
               </h1>
               <p className="text-xs text-slate-400 mt-1.5 font-light">
-                {isRegister 
-                  ? 'กรอกข้อมูลเพื่อสร้างโปรไฟล์และเชื่อมต่อระบบห้องซ้อม' 
+                {isRegister
+                  ? 'กรอกข้อมูลเพื่อสร้างโปรไฟล์และเชื่อมต่อระบบห้องซ้อม'
                   : 'เข้าสู่ระบบเพื่อจัดการห้องซ้อมและติดตามสถิติการเล่น'}
               </p>
             </div>
@@ -391,11 +470,12 @@ export default function LandingAuthPage() {
 
             {/* Form Fields */}
             <form onSubmit={handleSubmit} className="space-y-4">
-              
               {/* ช่อง Full Name สำหรับ Sign Up */}
               {isRegister && (
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1.5 font-medium">ชื่อผู้ใช้งาน (Full Name)</label>
+                  <label className="text-xs text-slate-400 block mb-1.5 font-medium">
+                    ชื่อผู้ใช้งาน (Full Name)
+                  </label>
                   <input
                     type="text"
                     required
@@ -451,7 +531,9 @@ export default function LandingAuthPage() {
               {/* ช่อง Confirm Password สำหรับ Sign Up */}
               {isRegister && (
                 <div>
-                  <label className="text-xs text-slate-400 block mb-1.5 font-medium">Confirm Password</label>
+                  <label className="text-xs text-slate-400 block mb-1.5 font-medium">
+                    Confirm Password
+                  </label>
                   <div className="relative">
                     <input
                       type={showConfirmPassword ? 'text' : 'password'}
@@ -469,7 +551,11 @@ export default function LandingAuthPage() {
                       onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                       className="absolute right-3.5 top-3.5 text-slate-500 hover:text-slate-300 transition"
                     >
-                      {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showConfirmPassword ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
                     </button>
                   </div>
                 </div>
@@ -479,12 +565,17 @@ export default function LandingAuthPage() {
               {isRegister && (
                 <div className="pt-2 space-y-3.5 border-t border-[#1F2332]">
                   <label className="text-xs font-semibold text-slate-300 block">บทบาทในระบบ</label>
-                  
+
                   {/* ปุ่มเลือก Role */}
                   <div className="grid grid-cols-2 gap-2.5">
                     <button
                       type="button"
-                      onClick={() => setRegisterRole('Band Member')}
+                      onClick={() => {
+                        setRegisterRole('Band Member');
+                        if (instrument === 'ไม่ระบุ (ผู้จัดการอย่างเดียว)') {
+                          setInstrument('กลองชุด (Drums)');
+                        }
+                      }}
                       className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between ${
                         registerRole === 'Band Member'
                           ? 'bg-[#1C1F2B] border-[#FF2E63] shadow-md ring-1 ring-[#FF2E63]'
@@ -492,10 +583,16 @@ export default function LandingAuthPage() {
                       }`}
                     >
                       <div className="flex items-center space-x-1.5 text-slate-200 font-bold text-xs mb-1">
-                        <Users className={`w-3.5 h-3.5 ${registerRole === 'Band Member' ? 'text-[#FF2E63]' : 'text-slate-400'}`} />
+                        <Users
+                          className={`w-3.5 h-3.5 ${
+                            registerRole === 'Band Member' ? 'text-[#FF2E63]' : 'text-slate-400'
+                          }`}
+                        />
                         <span>นักดนตรี / สมาชิก</span>
                       </div>
-                      <span className="text-[10px] text-slate-500 leading-tight">ซ้อมเดี่ยว หรือใช้รหัสเข้าวง</span>
+                      <span className="text-[10px] text-slate-500 leading-tight">
+                        ซ้อมเดี่ยว หรือใช้รหัสเข้าวง
+                      </span>
                     </button>
 
                     <button
@@ -508,17 +605,25 @@ export default function LandingAuthPage() {
                       }`}
                     >
                       <div className="flex items-center space-x-1.5 text-slate-200 font-bold text-xs mb-1">
-                        <Crown className={`w-3.5 h-3.5 ${registerRole === 'Band Manager' ? 'text-[#FF2E63]' : 'text-slate-400'}`} />
+                        <Crown
+                          className={`w-3.5 h-3.5 ${
+                            registerRole === 'Band Manager' ? 'text-[#FF2E63]' : 'text-slate-400'
+                          }`}
+                        />
                         <span>ผู้จัดการวง</span>
                       </div>
-                      <span className="text-[10px] text-slate-500 leading-tight">สร้างวงใหม่และบริหาร</span>
+                      <span className="text-[10px] text-slate-500 leading-tight">
+                        สร้างวงใหม่ บริหาร และเล่นดนตรีได้
+                      </span>
                     </button>
                   </div>
 
                   {/* ป้อนชื่อวง (กรณีผู้จัดการ) */}
                   {registerRole === 'Band Manager' ? (
                     <div>
-                      <label className="text-xs text-slate-400 block mb-1">ชื่อวงดนตรี (Band Name) *</label>
+                      <label className="text-xs text-slate-400 block mb-1">
+                        ชื่อวงดนตรี (Band Name) *
+                      </label>
                       <input
                         type="text"
                         required
@@ -532,7 +637,9 @@ export default function LandingAuthPage() {
                     <div>
                       <div className="flex items-center justify-between mb-1">
                         <label className="text-xs text-slate-400">รหัสวง (Band Code)</label>
-                        <span className="text-[10px] text-slate-500">ไม่บังคับ (เว้นว่างเพื่อซ้อมเดี่ยว)</span>
+                        <span className="text-[10px] text-slate-500">
+                          ไม่บังคับ (เว้นว่างเพื่อซ้อมเดี่ยว)
+                        </span>
                       </div>
                       <input
                         type="text"
@@ -544,27 +651,36 @@ export default function LandingAuthPage() {
                     </div>
                   )}
 
-                  {/* เลือกเครื่องดนตรีสำหรับ Member */}
-                  {registerRole === 'Band Member' && (
-                    <div>
-                      <label className="text-xs text-slate-400 block mb-1">เครื่องดนตรีประจำตำแหน่ง</label>
-                      <div className="relative">
-                        <Music2 className="w-4 h-4 absolute left-3.5 top-3 text-slate-500" />
-                        <select
-                          value={instrument}
-                          onChange={(e) => setInstrument(e.target.value)}
-                          className="w-full bg-[#171922] border border-[#262A36] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-[#FF2E63] cursor-pointer"
-                        >
-                          <option value="กลองชุด (Drums)">กลองชุด (Drums)</option>
-                          <option value="กีตาร์โซโล่ (Lead Guitar)">กีตาร์โซโล่ (Lead Guitar)</option>
-                          <option value="กีตาร์คอร์ด (Rhythm Guitar)">กีตาร์คอร์ด (Rhythm Guitar)</option>
-                          <option value="เบส (Bass)">เบส (Bass)</option>
-                          <option value="ร้องนำ (Lead Vocal)">ร้องนำ (Lead Vocal)</option>
-                          <option value="คีย์บอร์ด (Keyboard)">คีย์บอร์ด (Keyboard)</option>
-                        </select>
-                      </div>
+                  {/* เลือกเครื่องดนตรีประจำตำแหน่ง (แสดงทั้ง Member และ Manager) */}
+                  <div>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="text-xs text-slate-400">เครื่องดนตรีประจำตำแหน่ง</label>
+                      {registerRole === 'Band Manager' && (
+                        <span className="text-[10px] text-slate-500">
+                          แสดงคู่กับบทบาท เช่น ผู้จัดการวง / ร้องนำ
+                        </span>
+                      )}
                     </div>
-                  )}
+                    <div className="relative">
+                      <Music2 className="w-4 h-4 absolute left-3.5 top-3 text-slate-500" />
+                      <select
+                        value={instrument}
+                        onChange={(e) => setInstrument(e.target.value)}
+                        className="w-full bg-[#171922] border border-[#262A36] rounded-2xl pl-10 pr-4 py-2.5 text-xs text-white focus:outline-none focus:border-[#FF2E63] cursor-pointer"
+                      >
+                        {registerRole === 'Band Manager' && (
+                          <option value="ไม่ระบุ (ผู้จัดการอย่างเดียว)">
+                            ไม่ระบุ (ผู้จัดการอย่างเดียว)
+                          </option>
+                        )}
+                        {INSTRUMENT_OPTIONS.map((inst) => (
+                          <option key={inst} value={inst}>
+                            {inst}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
                 </div>
               )}
 
@@ -583,7 +699,9 @@ export default function LandingAuthPage() {
                 {!isRegister && (
                   <button
                     type="button"
-                    onClick={() => alert('ฟีเจอร์รีเซ็ตรหัสผ่าน: กรุณาติดต่อ Band Manager หรือผู้ดูแลระบบ')}
+                    onClick={() =>
+                      alert('ฟีเจอร์รีเซ็ตรหัสผ่าน: กรุณาติดต่อ Band Manager หรือผู้ดูแลระบบ')
+                    }
                     className="text-[#FF2E63] hover:underline font-medium"
                   >
                     Forgot password?
@@ -647,7 +765,7 @@ export default function LandingAuthPage() {
               {/* ท้ายฟอร์ม: สลับ Sign In <-> Sign Up */}
               <div className="pt-4 text-center">
                 <p className="text-xs text-slate-400">
-                  {isRegister ? "Already have an account? " : "Don't have an account? "}
+                  {isRegister ? 'Already have an account? ' : "Don't have an account? "}
                   <button
                     type="button"
                     onClick={() => {
@@ -661,11 +779,9 @@ export default function LandingAuthPage() {
                   </button>
                 </p>
               </div>
-
             </form>
           </div>
         </div>
-
       </div>
     </main>
   );

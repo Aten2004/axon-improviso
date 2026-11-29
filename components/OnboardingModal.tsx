@@ -1,8 +1,18 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Crown, Users, Music2, CheckCircle2, Loader2, Sparkles } from 'lucide-react';
+import { Crown, Users, Music2, Loader2, Sparkles } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+
+const INSTRUMENT_OPTIONS = [
+  'กลองชุด (Drums)',
+  'กีตาร์โซโล่ (Lead Guitar)',
+  'กีตาร์คอร์ด (Rhythm Guitar)',
+  'เบส (Bass)',
+  'ร้องนำ (Lead Vocal)',
+  'คีย์บอร์ด (Keyboard)',
+  'อื่น ๆ (Extra)',
+];
 
 interface OnboardingModalProps {
   onCompleted?: () => void;
@@ -23,7 +33,9 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
   useEffect(() => {
     const checkUserProfile = async () => {
       try {
-        const { data: { user } } = await supabase.auth.getUser();
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
         if (!user) return;
 
         setUserId(user.id);
@@ -59,6 +71,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
 
     try {
       let targetBandId: string | null = null;
+      const selectedInstrument = instrument || 'อื่น ๆ (Extra)';
 
       if (role === 'Band Manager') {
         if (!bandName.trim()) {
@@ -94,7 +107,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
         }
       }
 
-      // บันทึกลง profiles
+      // บันทึกลง profiles (เก็บเครื่องดนตรีจริงทั้ง Manager และ Member + active_band_id)
       const { error: profileError } = await supabase
         .from('profiles')
         .upsert(
@@ -102,14 +115,28 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
             id: userId,
             full_name: fullName.trim() || 'Musician',
             role: role,
-            instrument: role === 'Band Manager' ? 'Band Manager' : instrument,
+            instrument: selectedInstrument,
             band_id: targetBandId,
+            active_band_id: targetBandId,
             avatar_url: userAvatar,
           },
           { onConflict: 'id' }
         );
 
       if (profileError) throw profileError;
+
+      // บันทึกลงตาราง band_members เพื่อรองรับระบบอยู่หลายวง
+      if (targetBandId) {
+        await supabase.from('band_members').upsert(
+          {
+            band_id: targetBandId,
+            user_id: userId,
+            role: role === 'Band Manager' ? 'manager' : 'member',
+            instrument: selectedInstrument,
+          },
+          { onConflict: 'band_id,user_id' }
+        );
+      }
 
       setIsOpen(false);
       if (onCompleted) {
@@ -128,14 +155,16 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative">
+      <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-2xl relative max-h-[90vh] overflow-y-auto">
         <div className="text-center mb-5">
           <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-slate-900 border border-slate-800 text-[11px] text-rose-400 mb-2">
             <Sparkles className="w-3.5 h-3.5" />
             <span>ยินดีต้อนรับสู่ A.X.O.N. Studio</span>
           </div>
           <h2 className="text-xl font-bold text-white">เลือกบทบาทการฝึกซ้อมของคุณ</h2>
-          <p className="text-xs text-slate-400 mt-1">กรุณากำหนดบทบาทเริ่มต้นเพื่อปรับแต่งระบบให้ตรงกับคุณ</p>
+          <p className="text-xs text-slate-400 mt-1">
+            กรุณากำหนดบทบาทเริ่มต้นเพื่อปรับแต่งระบบให้ตรงกับคุณ
+          </p>
         </div>
 
         {errorMessage && (
@@ -162,7 +191,12 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={() => setRole('Band Member')}
+                onClick={() => {
+                  setRole('Band Member');
+                  if (instrument === 'ไม่ระบุ (ผู้จัดการอย่างเดียว)') {
+                    setInstrument('กลองชุด (Drums)');
+                  }
+                }}
                 className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between ${
                   role === 'Band Member'
                     ? 'bg-[#1a2133] border-sky-400 ring-1 ring-sky-400 text-white'
@@ -170,10 +204,16 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
                 }`}
               >
                 <div className="flex items-center space-x-1.5 font-bold text-xs mb-1">
-                  <Users className={`w-3.5 h-3.5 ${role === 'Band Member' ? 'text-sky-400' : 'text-slate-400'}`} />
+                  <Users
+                    className={`w-3.5 h-3.5 ${
+                      role === 'Band Member' ? 'text-sky-400' : 'text-slate-400'
+                    }`}
+                  />
                   <span>นักดนตรี</span>
                 </div>
-                <span className="text-[10px] text-slate-400 leading-tight">ซ้อมเดี่ยว หรือใส่รหัสเข้าวง</span>
+                <span className="text-[10px] text-slate-400 leading-tight">
+                  ซ้อมเดี่ยว หรือใส่รหัสเข้าวง
+                </span>
               </button>
 
               <button
@@ -186,17 +226,25 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
                 }`}
               >
                 <div className="flex items-center space-x-1.5 font-bold text-xs mb-1">
-                  <Crown className={`w-3.5 h-3.5 ${role === 'Band Manager' ? 'text-rose-400' : 'text-slate-400'}`} />
+                  <Crown
+                    className={`w-3.5 h-3.5 ${
+                      role === 'Band Manager' ? 'text-rose-400' : 'text-slate-400'
+                    }`}
+                  />
                   <span>ผู้จัดการวง</span>
                 </div>
-                <span className="text-[10px] text-slate-400 leading-tight">สร้างวงดนตรีและบริหาร</span>
+                <span className="text-[10px] text-slate-400 leading-tight">
+                  สร้างวง บริหาร และเล่นดนตรีได้
+                </span>
               </button>
             </div>
           </div>
 
           {role === 'Band Manager' ? (
             <div>
-              <label className="text-xs text-slate-400 block mb-1">ชื่อวงดนตรีที่คุณต้องการสร้าง *</label>
+              <label className="text-xs text-slate-400 block mb-1">
+                ชื่อวงดนตรีที่คุณต้องการสร้าง *
+              </label>
               <input
                 type="text"
                 required
@@ -207,41 +255,53 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
               />
             </div>
           ) : (
-            <>
-              <div>
-                <label className="text-xs text-slate-400 block mb-1">เครื่องดนตรีหลักของคุณ</label>
-                <div className="relative">
-                  <Music2 className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
-                  <select
-                    value={instrument}
-                    onChange={(e) => setInstrument(e.target.value)}
-                    className="w-full bg-[#161b2a] border border-slate-700/80 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none focus:border-sky-400 cursor-pointer"
-                  >
-                    <option value="กลองชุด (Drums)">กลองชุด (Drums)</option>
-                    <option value="กีตาร์โซโล่ (Lead Guitar)">กีตาร์โซโล่ (Lead Guitar)</option>
-                    <option value="กีตาร์คอร์ด (Rhythm Guitar)">กีตาร์คอร์ด (Rhythm Guitar)</option>
-                    <option value="เบส (Bass)">เบส (Bass)</option>
-                    <option value="ร้องนำ (Lead Vocal)">ร้องนำ (Lead Vocal)</option>
-                    <option value="คีย์บอร์ด (Keyboard)">คีย์บอร์ด (Keyboard)</option>
-                  </select>
-                </div>
+            <div>
+              <div className="flex items-center justify-between mb-1">
+                <label className="text-xs text-slate-400">รหัสวงดนตรี (Band Code)</label>
+                <span className="text-[10px] text-slate-500">เว้นว่างได้หากซ้อมเดี่ยว</span>
               </div>
-
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="text-xs text-slate-400">รหัสวงดนตรี (Band Code)</label>
-                  <span className="text-[10px] text-slate-500">เว้นว่างได้หากซ้อมเดี่ยว</span>
-                </div>
-                <input
-                  type="text"
-                  value={inviteCode}
-                  onChange={(e) => setInviteCode(e.target.value)}
-                  placeholder="เช่น AXON-1234"
-                  className="w-full uppercase font-mono bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-sky-400"
-                />
-              </div>
-            </>
+              <input
+                type="text"
+                value={inviteCode}
+                onChange={(e) => setInviteCode(e.target.value)}
+                placeholder="เช่น AXON-1234"
+                className="w-full uppercase font-mono bg-[#161b2a] border border-slate-700/80 rounded-xl px-3.5 py-2 text-xs text-white focus:outline-none focus:border-sky-400"
+              />
+            </div>
           )}
+
+          {/* เลือกเครื่องดนตรีประจำตำแหน่ง (เปิดให้เลือกได้ทั้ง Manager และ Member) */}
+          <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="text-xs text-slate-400">เครื่องดนตรีประจำตำแหน่ง</label>
+              {role === 'Band Manager' && (
+                <span className="text-[10px] text-slate-500">
+                  แสดงคู่กัน เช่น ผู้จัดการวง / ร้องนำ
+                </span>
+              )}
+            </div>
+            <div className="relative">
+              <Music2 className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
+              <select
+                value={instrument}
+                onChange={(e) => setInstrument(e.target.value)}
+                className={`w-full bg-[#161b2a] border border-slate-700/80 rounded-xl pl-8 pr-3 py-2 text-xs text-white focus:outline-none cursor-pointer ${
+                  role === 'Band Manager' ? 'focus:border-rose-500' : 'focus:border-sky-400'
+                }`}
+              >
+                {role === 'Band Manager' && (
+                  <option value="ไม่ระบุ (ผู้จัดการอย่างเดียว)">
+                    ไม่ระบุ (ผู้จัดการอย่างเดียว)
+                  </option>
+                )}
+                {INSTRUMENT_OPTIONS.map((inst) => (
+                  <option key={inst} value={inst}>
+                    {inst}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
 
           <button
             type="submit"

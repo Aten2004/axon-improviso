@@ -4,20 +4,18 @@ import React, { useState, useRef, useEffect, Suspense } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import OnboardingModal from '@/components/OnboardingModal';
+import KeySelector from '@/components/KeySelector';
+import { normalizeKeyId } from '@/lib/musicKeys';
 import { triggerSessionAnalysis } from '@/lib/api';
 import { useRouter, useSearchParams } from 'next/navigation';
-import { 
-  Edit2, 
-  UploadCloud, 
-  RefreshCw, 
-  Square, 
-  Minus, 
-  Plus, 
-  Loader2, 
-  Crown, 
-  Users, 
-  User, 
-  Music2
+import {
+  Edit2,
+  UploadCloud,
+  Square,
+  Loader2,
+  Crown,
+  Users,
+  User,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
@@ -25,7 +23,7 @@ import { useUserRole } from '@/lib/useUserRole';
 function PracticeContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const { isManager, bandId, role, loading: roleLoading } = useUserRole();
+  const { isManager, bandId, loading: roleLoading } = useUserRole();
 
   // รับค่าเพลงที่ส่งต่อมาจากหน้าคลังเพลง (/songs)
   const paramSongId = searchParams.get('songId');
@@ -34,12 +32,12 @@ function PracticeContent() {
   const paramKey = searchParams.get('key');
 
   const [mode, setMode] = useState<'audio' | 'video' | 'upload'>('audio');
-  
+
   // ตั้งชื่อเพลงตามที่เลือกมาจากคลังเพลง หรือเว้นว่างเพื่อให้ระบบตั้งชื่ออัตโนมัติ
   const [sessionTitle, setSessionTitle] = useState(paramSong || '');
   const [isEditingTitle, setIsEditingTitle] = useState(false);
 
-  // ขอบเขตการซ้อม: ซ้อมรวมวง (Band) กับ ซ้อมเดี่ยว (Personal)
+  // ขอบเขตการซ้อม: ซ้อมรวมวง (band) กับ ซ้อมเดี่ยว (personal)
   const [rehearsalScope, setRehearsalScope] = useState<'band' | 'personal'>('personal');
 
   // ชุดสีตามบทบาท: Manager (แดงกุหลาบ / Rose) vs Member (ฟ้าสดใส / Sky Blue)
@@ -75,34 +73,43 @@ function PracticeContent() {
     }
   }, [isManager, bandId]);
 
-  // Metronome & Key Controls (BPM อิสระ)
+  // Metronome & Key Controls (ใช้มาตรฐาน 24 คีย์จาก lib/musicKeys.ts)
   const [bpm, setBpm] = useState(paramBpm ? Number(paramBpm) : 120);
   const [isMetronomeOn, setIsMetronomeOn] = useState(false);
-  const [keyRoot, setKeyRoot] = useState(paramKey || 'C');
-  const keys = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
-  // 1. เพิ่ม State เก็บรายการเพลงจากคลัง และ songId ที่เลือก (วางต่อจาก const [keyRoot, setKeyRoot]...)
-const [selectedSongId, setSelectedSongId] = useState<string | null>(paramSongId);
-const [availableSongs, setAvailableSongs] = useState<
-  { id: string; title: string; bpm: number; key_signature: string }[]
->([]);
+  const [keyRoot, setKeyRoot] = useState<string>(
+    paramKey ? normalizeKeyId(paramKey) : 'C Major'
+  );
 
-useEffect(() => {
-  const loadBandSongs = async () => {
-    let query = supabase.from('songs').select('id, title, bpm, key_signature').order('created_at', { ascending: false });
-    if (bandId) {
-      query = query.or(`band_id.eq.${bandId},band_id.is.null`);
-    } else {
-      query = query.is('band_id', null);
-    }
-    const { data } = await query;
-    if (data) setAvailableSongs(data);
-  };
-  if (!roleLoading) loadBandSongs();
-}, [bandId, roleLoading]);
+  // รายการเพลงจากคลังเพลงของวงปัจจุบัน
+  const [selectedSongId, setSelectedSongId] = useState<string | null>(paramSongId);
+  const [availableSongs, setAvailableSongs] = useState<
+    { id: string; title: string; bpm: number; key_signature: string }[]
+  >([]);
 
-useEffect(() => {
-  if (paramSongId) setSelectedSongId(paramSongId);
-}, [paramSongId]);
+  const selectedSongObj = availableSongs.find((s) => s.id === selectedSongId) || null;
+
+  useEffect(() => {
+    const loadBandSongs = async () => {
+      let query = supabase
+        .from('songs')
+        .select('id, title, bpm, key_signature')
+        .order('created_at', { ascending: false });
+
+      if (bandId) {
+        query = query.eq('band_id', bandId);
+      } else {
+        query = query.is('band_id', null);
+      }
+
+      const { data } = await query;
+      if (data) setAvailableSongs(data);
+    };
+    if (!roleLoading) loadBandSongs();
+  }, [bandId, roleLoading]);
+
+  useEffect(() => {
+    if (paramSongId) setSelectedSongId(paramSongId);
+  }, [paramSongId]);
 
   // Recording State
   const [isRecording, setIsRecording] = useState(false);
@@ -132,7 +139,7 @@ useEffect(() => {
   useEffect(() => {
     if (paramSong) setSessionTitle(paramSong);
     if (paramBpm) setBpm(Number(paramBpm));
-    if (paramKey) setKeyRoot(paramKey);
+    if (paramKey) setKeyRoot(normalizeKeyId(paramKey));
   }, [paramSong, paramBpm, paramKey]);
 
   // Metronome Audio Engine
@@ -140,7 +147,8 @@ useEffect(() => {
     let intervalId: any;
     if (isMetronomeOn) {
       if (!audioContextRef.current) {
-        audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+        audioContextRef.current = new (window.AudioContext ||
+          (window as any).webkitAudioContext)();
       }
       const safeBpm = bpm > 0 ? bpm : 120;
       const intervalMs = (60 / safeBpm) * 1000;
@@ -153,7 +161,10 @@ useEffect(() => {
             gain.connect(audioContextRef.current.destination);
             osc.frequency.setValueAtTime(880, audioContextRef.current.currentTime);
             gain.gain.setValueAtTime(0.25, audioContextRef.current.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, audioContextRef.current.currentTime + 0.05);
+            gain.gain.exponentialRampToValueAtTime(
+              0.001,
+              audioContextRef.current.currentTime + 0.05
+            );
             osc.start();
             osc.stop(audioContextRef.current.currentTime + 0.06);
           } catch (e) {
@@ -186,7 +197,7 @@ useEffect(() => {
 
   // บันทึกไฟล์ อัปโหลด Storage และบันทึกลงตาราง practice_sessions
   const handleSaveAndUpload = async (
-    mediaBlob: Blob, 
+    mediaBlob: Blob,
     mediaType: 'audio' | 'video',
     uploadedDuration?: number
   ) => {
@@ -194,7 +205,9 @@ useEffect(() => {
     setUploadProgressText('กำลังเชื่อมต่อระบบจัดเก็บข้อมูล...');
 
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
         throw new Error('ไม่พบข้อมูลการเข้าสู่ระบบ กรุณาเข้าสู่ระบบใหม่อีกครั้ง');
       }
@@ -206,24 +219,25 @@ useEffect(() => {
         if (ext) fileExtension = ext;
       } else if (mediaBlob.type) {
         if (mediaBlob.type.includes('mp4')) fileExtension = 'mp4';
-        else if (mediaBlob.type.includes('mp3') || mediaBlob.type.includes('mpeg')) fileExtension = 'mp3';
+        else if (mediaBlob.type.includes('mp3') || mediaBlob.type.includes('mpeg'))
+          fileExtension = 'mp3';
         else if (mediaBlob.type.includes('wav')) fileExtension = 'wav';
         else if (mediaBlob.type.includes('webm')) fileExtension = 'webm';
       }
-      
-      let storagePath = '';
-      if (rehearsalScope === 'band' && bandId) {
-        storagePath = `band/${bandId}/${Date.now()}_band_rehearsal.${fileExtension}`;
-      } else {
-        storagePath = `members/${user.id}/${Date.now()}_practice.${fileExtension}`;
-      }
+
+      const isBandSession = rehearsalScope === 'band' && Boolean(bandId);
+      const storagePath = isBandSession
+        ? `band/${bandId}/${Date.now()}_band_rehearsal.${fileExtension}`
+        : `members/${user.id}/${Date.now()}_practice.${fileExtension}`;
 
       setUploadProgressText('กำลังอัปโหลดไฟล์บันทึกการซ้อม...');
-      
+
       const { error: uploadError } = await supabase.storage
         .from('practice-recordings')
         .upload(storagePath, mediaBlob, {
-          contentType: mediaBlob.type || (mediaType === 'video' ? `video/${fileExtension}` : `audio/${fileExtension}`),
+          contentType:
+            mediaBlob.type ||
+            (mediaType === 'video' ? `video/${fileExtension}` : `audio/${fileExtension}`),
           upsert: true,
         });
 
@@ -231,30 +245,37 @@ useEffect(() => {
         throw new Error(`[Storage Error] ${uploadError.message}`);
       }
 
-      const { data: { publicUrl } } = supabase.storage
-        .from('practice-recordings')
-        .getPublicUrl(storagePath);
+      const {
+        data: { publicUrl },
+      } = supabase.storage.from('practice-recordings').getPublicUrl(storagePath);
 
       setUploadProgressText('กำลังบันทึกข้อมูลเข้าฐานข้อมูล...');
 
       // ระบบสร้างชื่อรอบซ้อมอัตโนมัติหากไม่ได้กรอกไว้
       let cleanTitle = sessionTitle.trim();
       if (!cleanTitle || cleanTitle === 'ซ้อมดนตรีอิสระ') {
-        if (paramSong) {
+        if (selectedSongObj?.title) {
+          cleanTitle = selectedSongObj.title;
+        } else if (paramSong) {
           cleanTitle = paramSong;
         } else if (mediaBlob instanceof File && mediaBlob.name) {
-          cleanTitle = mediaBlob.name.replace(/\.[^/.]+$/, "");
+          cleanTitle = mediaBlob.name.replace(/\.[^/.]+$/, '');
         } else {
           const now = new Date();
           const dateStr = now.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit' });
-          const timeStr = now.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+          const timeStr = now.toLocaleTimeString('th-TH', {
+            hour: '2-digit',
+            minute: '2-digit',
+            second: '2-digit',
+          });
           cleanTitle = `รอบซ้อม (${dateStr} ${timeStr})`;
         }
       }
 
-      const durationSeconds = uploadedDuration !== undefined && uploadedDuration > 0
-        ? uploadedDuration
-        : Math.max(1, Math.round(timer / 100));
+      const durationSeconds =
+        uploadedDuration !== undefined && uploadedDuration > 0
+          ? uploadedDuration
+          : Math.max(1, Math.round(timer / 100));
 
       const { data: sessionData, error: sessionError } = await supabase
         .from('practice_sessions')
@@ -265,13 +286,13 @@ useEffect(() => {
           title: cleanTitle,
           session_title: cleanTitle,
           bpm: Number(bpm) || 120,
-          key_signature: keyRoot || 'C',
+          key_signature: normalizeKeyId(keyRoot),
           media_url: publicUrl,
-          media_type: mediaType, // ล็อกตาม CHECK constraint ('audio' หรือ 'video')
+          media_type: mediaType,
           practice_duration: durationSeconds,
           duration_seconds: durationSeconds,
-          session_scope: rehearsalScope,
-          is_band_rehearsal: rehearsalScope === 'band',
+          session_scope: isBandSession ? 'band' : 'personal',
+          is_band_rehearsal: isBandSession,
           status: 'pending_analysis',
         })
         .select('id')
@@ -285,7 +306,6 @@ useEffect(() => {
       triggerSessionAnalysis(sessionData.id);
 
       router.push(`/stack?sessionId=${sessionData.id}`);
-
     } catch (err: any) {
       alert(`เกิดข้อผิดพลาดในการบันทึก: ${err.message}`);
     } finally {
@@ -308,7 +328,8 @@ useEffect(() => {
           videoRef.current.play().catch(() => {});
         }
 
-        const mimeType = mode === 'video' ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus';
+        const mimeType =
+          mode === 'video' ? 'video/webm;codecs=vp8,opus' : 'audio/webm;codecs=opus';
         const mediaRecorder = new MediaRecorder(stream, {
           mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined,
         });
@@ -347,21 +368,11 @@ useEffect(() => {
     }
   };
 
-  const shiftKey = (direction: 'prev' | 'next') => {
-    const currentIndex = keys.indexOf(keyRoot);
-    if (direction === 'prev') {
-      setKeyRoot(keys[(currentIndex - 1 + keys.length) % keys.length]);
-    } else {
-      setKeyRoot(keys[(currentIndex + 1) % keys.length]);
-    }
-  };
-
   return (
     <div className="min-h-screen w-full bg-[#080b14] text-white flex flex-col pb-24 md:pb-10">
       <TopHeader />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5">
-        
         {/* แถบหัว Session และ สลับโหมด */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/80 mb-5">
           <div className="flex items-center space-x-2">
@@ -381,8 +392,8 @@ useEffect(() => {
                 <h1 className="text-base sm:text-lg font-bold text-white">
                   {sessionTitle || (paramSong ? paramSong : 'ซ้อมดนตรีอิสระ')}
                 </h1>
-                <button 
-                  onClick={() => setIsEditingTitle(true)} 
+                <button
+                  onClick={() => setIsEditingTitle(true)}
                   className="text-slate-500 hover:text-slate-300 p-1"
                   title="แก้ไขชื่อรอบซ้อม"
                 >
@@ -409,11 +420,9 @@ useEffect(() => {
 
         {/* Layout หลัก: หน้าจอมอนิเตอร์ + แผงควบคุม */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-          
           {/* ฝั่งซ้าย: จอมอนิเตอร์การซ้อม */}
           <div className="lg:col-span-8 flex flex-col items-center">
             <div className="w-full bg-[#0d1220] rounded-2xl border border-slate-800 p-6 flex flex-col items-center justify-between min-h-[320px] sm:min-h-[380px]">
-              
               {/* Audio Mode */}
               <div className="w-full flex-1 flex flex-col items-center justify-center">
                 {mode === 'audio' && (
@@ -438,11 +447,15 @@ useEffect(() => {
                 {/* Video Mode */}
                 {mode === 'video' && (
                   <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800">
-                    <video ref={videoRef} className="w-full h-full object-cover" muted playsInline />
-                    <button className="absolute top-3 right-3 p-1.5 bg-black/60 rounded-lg text-white">
-                      <RefreshCw className="w-3.5 h-3.5" />
-                    </button>
-                    <div className={`absolute top-3 left-3 font-mono text-xs bg-black/60 px-2.5 py-1 rounded-md ${roleTheme.accentText} font-semibold flex items-center space-x-1.5`}>
+                    <video
+                      ref={videoRef}
+                      className="w-full h-full object-cover"
+                      muted
+                      playsInline
+                    />
+                    <div
+                      className={`absolute top-3 left-3 font-mono text-xs bg-black/60 px-2.5 py-1 rounded-md ${roleTheme.accentText} font-semibold flex items-center space-x-1.5`}
+                    >
                       <span className={`w-2 h-2 ${roleTheme.accentBg} rounded-full animate-ping`} />
                       <span>{formatTimer(timer)}</span>
                     </div>
@@ -453,8 +466,12 @@ useEffect(() => {
                 {mode === 'upload' && (
                   <label className="flex flex-col items-center justify-center w-full py-12 border-2 border-dashed border-slate-800 rounded-xl cursor-pointer hover:bg-slate-800/20 transition text-center px-4">
                     <UploadCloud className="w-10 h-10 text-slate-400 mb-2" />
-                    <p className="text-sm font-semibold text-slate-200">แตะเพื่อเลือกไฟล์เสียงหรือวิดีโอ</p>
-                    <p className="text-[11px] text-slate-500 mt-0.5">รองรับ MP4, MOV, MP3, WAV (ไม่เกิน 50 MB)</p>
+                    <p className="text-sm font-semibold text-slate-200">
+                      แตะเพื่อเลือกไฟล์เสียงหรือวิดีโอ
+                    </p>
+                    <p className="text-[11px] text-slate-500 mt-0.5">
+                      รองรับ MP4, MOV, M4A, MP3, WAV (ไม่เกิน 50 MB)
+                    </p>
                     <input
                       type="file"
                       accept="audio/*,video/*"
@@ -470,7 +487,7 @@ useEffect(() => {
                           const mediaEl = document.createElement(isVideo ? 'video' : 'audio');
                           mediaEl.preload = 'metadata';
                           mediaEl.src = URL.createObjectURL(file);
-                          
+
                           mediaEl.onloadedmetadata = () => {
                             URL.revokeObjectURL(mediaEl.src);
                             const actualDuration = Math.round(mediaEl.duration || 0);
@@ -505,32 +522,36 @@ useEffect(() => {
                     )}
                   </button>
                   <span className="text-[11px] text-slate-400 mt-2 font-medium">
-                    {isRecording 
-                      ? 'กดเพื่อหยุดและส่งขึ้นวิเคราะห์' 
-                      : isManager 
-                        ? 'กดปุ่มเพื่อเริ่มบันทึก (Manager)' 
-                        : 'กดปุ่มเพื่อเริ่มบันทึก (Member)'}
+                    {isRecording
+                      ? 'กดเพื่อหยุดและส่งขึ้นวิเคราะห์'
+                      : rehearsalScope === 'band' && bandId
+                        ? 'กดปุ่มเพื่อเริ่มบันทึก (ซ้อมรวมวง)'
+                        : 'กดปุ่มเพื่อเริ่มบันทึก (ซ้อมเดี่ยว)'}
                   </span>
                 </div>
               )}
-
             </div>
           </div>
 
           {/* ฝั่งขวา: แผงควบคุม BPM, Scope และ Key Tuning */}
           <div className="lg:col-span-4 w-full space-y-4">
-            
-            {/* สวิตช์สลับโหมดเฉพาะผู้จัดการวง */}
-            {isManager && bandId && (
-              <div className={`bg-[#0d1220] border ${roleTheme.scopeBorder} rounded-2xl p-4 space-y-2.5`}>
+            {/* สวิตช์สลับโหมด ซ้อมรวมวง / ซ้อมเดี่ยว (แสดงเมื่อมีสังกัดวง) */}
+            {bandId && (
+              <div
+                className={`bg-[#0d1220] border ${roleTheme.scopeBorder} rounded-2xl p-4 space-y-2.5`}
+              >
                 <div className="flex items-center space-x-2">
-                  <Crown className={`w-4 h-4 ${roleTheme.accentText}`} />
+                  {isManager ? (
+                    <Crown className={`w-4 h-4 ${roleTheme.accentText}`} />
+                  ) : (
+                    <Users className={`w-4 h-4 ${roleTheme.accentText}`} />
+                  )}
                   <div>
-                    <span className="text-xs font-bold text-white block">โหมดบันทึกการซ้อม</span>
+                    <span className="text-xs font-bold text-white block">รูปแบบการซ้อม</span>
                     <span className="text-[10px] text-slate-400">
                       {rehearsalScope === 'band'
-                        ? 'ซ้อมรวมวง: สมาชิกทุกคนในวงจะเห็นคลิปและสถิตินี้'
-                        : 'ซ้อมเดี่ยว: บันทึกเฉพาะตัวผู้จัดการวง'}
+                        ? 'ซ้อมรวมวง: คลิปและสถิติจะไปแสดงในหน้าของสมาชิกทุกคนในวง'
+                        : 'ซ้อมเดี่ยว: บันทึกเฉพาะโปรไฟล์ของคุณในวงนี้'}
                     </span>
                   </div>
                 </div>
@@ -546,7 +567,7 @@ useEffect(() => {
                     }`}
                   >
                     <Users className="w-3.5 h-3.5" />
-                    <span>ส่วนร่วม</span>
+                    <span>ซ้อมรวมวง</span>
                   </button>
                   <button
                     type="button"
@@ -558,7 +579,7 @@ useEffect(() => {
                     }`}
                   >
                     <User className="w-3.5 h-3.5" />
-                    <span>ส่วนตัว</span>
+                    <span>ซ้อมเดี่ยว</span>
                   </button>
                 </div>
               </div>
@@ -570,38 +591,40 @@ useEffect(() => {
                 การตั้งค่าจังหวะและคีย์
               </h2>
 
-            <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
-              <label className="text-[11px] text-slate-400 font-medium block mb-1.5">
-                เพลงต้นฉบับอ้างอิง (จากคลังเพลง)
-              </label>
-              <select
-                value={selectedSongId || ''}
-                onChange={(e) => {
-                  const id = e.target.value || null;
-                  setSelectedSongId(id);
-                  const found = availableSongs.find((s) => s.id === id);
-                  if (found) {
-                    setSessionTitle(found.title);
-                    setBpm(Number(found.bpm) || 120);
-                    setKeyRoot(found.key_signature?.split('/')[0].split(' ')[0] || 'C');
-                  }
-                }}
-                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none"
-              >
-                <option value="">-- ซ้อมอิสระ (เทียบเฉพาะ Metronome / Key) --</option>
-                {availableSongs.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.title} ({s.bpm} BPM | คีย์ {s.key_signature})
-                  </option>
-                ))}
-              </select>
-            </div>
+              <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                <label className="text-[11px] text-slate-400 font-medium block mb-1.5">
+                  เพลงต้นฉบับอ้างอิง (จากคลังเพลง)
+                </label>
+                <select
+                  value={selectedSongId || ''}
+                  onChange={(e) => {
+                    const id = e.target.value || null;
+                    setSelectedSongId(id);
+                    const found = availableSongs.find((s) => s.id === id);
+                    if (found) {
+                      setSessionTitle(found.title);
+                      setBpm(Number(found.bpm) || 120);
+                      setKeyRoot(normalizeKeyId(found.key_signature));
+                    }
+                  }}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none"
+                >
+                  <option value="">-- ซ้อมอิสระ (เทียบเฉพาะ Metronome / Key) --</option>
+                  {availableSongs.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.title} ({s.bpm} BPM | คีย์ {normalizeKeyId(s.key_signature)})
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-              <div className="grid grid-cols-2 lg:grid-cols-1 gap-3">
+              <div className="grid grid-cols-1 gap-3">
                 {/* BPM Control */}
                 <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col items-center">
-                  <span className="text-[11px] text-slate-400 font-medium mb-1">BPM (Metronome)</span>
-                  
+                  <span className="text-[11px] text-slate-400 font-medium mb-1">
+                    BPM (Metronome)
+                  </span>
+
                   <div className="flex items-center space-x-3 my-1.5">
                     <input
                       type="number"
@@ -643,7 +666,8 @@ useEffect(() => {
                       type="button"
                       onClick={async () => {
                         if (!audioContextRef.current) {
-                          audioContextRef.current = new (window.AudioContext || (window as any).webkitAudioContext)();
+                          audioContextRef.current = new (window.AudioContext ||
+                            (window as any).webkitAudioContext)();
                         }
                         if (audioContextRef.current.state === 'suspended') {
                           await audioContextRef.current.resume();
@@ -651,7 +675,9 @@ useEffect(() => {
                         setIsMetronomeOn(true);
                       }}
                       className={`flex-1 py-1 text-[11px] font-semibold rounded transition ${
-                        isMetronomeOn ? 'bg-emerald-600 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                        isMetronomeOn
+                          ? 'bg-emerald-600 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
                       On
@@ -660,7 +686,9 @@ useEffect(() => {
                       type="button"
                       onClick={() => setIsMetronomeOn(false)}
                       className={`flex-1 py-1 text-[11px] font-semibold rounded transition ${
-                        !isMetronomeOn ? 'bg-slate-800 text-white shadow-sm' : 'text-slate-400 hover:text-slate-200'
+                        !isMetronomeOn
+                          ? 'bg-slate-800 text-white shadow-sm'
+                          : 'text-slate-400 hover:text-slate-200'
                       }`}
                     >
                       Off
@@ -668,35 +696,22 @@ useEffect(() => {
                   </div>
                 </div>
 
-                {/* Key Reference Control */}
-                <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 flex flex-col items-center">
-                  <span className="text-[11px] text-slate-400 font-medium mb-1">Key Reference</span>
-                  <div className="flex items-center space-x-3 my-2">
-                    <button
-                      type="button"
-                      onClick={() => shiftKey('prev')}
-                      className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 transition"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="text-2xl font-black text-white font-mono w-10 text-center">
-                      {keyRoot}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => shiftKey('next')}
-                      className="w-7 h-7 rounded-lg bg-slate-800 hover:bg-slate-700 flex items-center justify-center text-slate-300 transition"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                  <span className="text-[10px] text-slate-500">Root Scale Tuning</span>
+                {/* Key Reference Control (UI 24 คีย์ Major/Minor พร้อมคอร์ดประจำคีย์) */}
+                <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3">
+                  <KeySelector
+                    label="Key Reference (Root Scale Tuning)"
+                    value={keyRoot}
+                    onChange={(newKey) => setKeyRoot(newKey)}
+                    originalKey={
+                      selectedSongObj?.key_signature
+                        ? normalizeKeyId(selectedSongObj.key_signature)
+                        : undefined
+                    }
+                  />
                 </div>
               </div>
-
             </div>
           </div>
-
         </div>
       </main>
 
@@ -707,7 +722,9 @@ useEffect(() => {
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center">
           <Loader2 className={`w-9 h-9 ${roleTheme.spinner} animate-spin mb-3`} />
           <p className="text-sm font-semibold text-white">{uploadProgressText}</p>
-          <span className="text-xs text-slate-400 mt-1 font-mono">กรุณาอย่าเพิ่งปิดหน้าต่างเว็บ</span>
+          <span className="text-xs text-slate-400 mt-1 font-mono">
+            กรุณาอย่าเพิ่งปิดหน้าต่างเว็บ
+          </span>
         </div>
       )}
 
@@ -718,11 +735,13 @@ useEffect(() => {
 
 export default function PracticePage() {
   return (
-    <Suspense fallback={
-      <div className="min-h-screen w-full bg-[#080d1a] flex items-center justify-center text-white">
-        <Loader2 className="w-8 h-8 text-rose-500 animate-spin mb-3" />
-      </div>
-    }>
+    <Suspense
+      fallback={
+        <div className="min-h-screen w-full bg-[#080d1a] flex items-center justify-center text-white">
+          <Loader2 className="w-8 h-8 text-rose-500 animate-spin mb-3" />
+        </div>
+      }
+    >
       <PracticeContent />
     </Suspense>
   );

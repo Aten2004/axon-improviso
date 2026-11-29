@@ -12,10 +12,10 @@ export async function POST(request: Request) {
 
     if (!supabaseUrl || !serviceRoleKey) {
       return NextResponse.json(
-        { 
-          fallback: true, 
+        {
+          fallback: true,
           error: 'MISSING_SERVICE_ROLE_KEY',
-          message: 'ไม่ได้ตั้งค่า SUPABASE_SERVICE_ROLE_KEY ใน .env.local' 
+          message: 'ไม่ได้ตั้งค่า SUPABASE_SERVICE_ROLE_KEY ใน .env.local',
         },
         { status: 200 }
       );
@@ -27,6 +27,10 @@ export async function POST(request: Request) {
         persistSession: false,
       },
     });
+
+    const selectedInstrument =
+      (instrument && String(instrument).trim()) ||
+      (role === 'Band Manager' ? 'ไม่ระบุ (ผู้จัดการอย่างเดียว)' : 'อื่น ๆ (Extra)');
 
     let targetBandId: string | null = null;
 
@@ -52,11 +56,11 @@ export async function POST(request: Request) {
     const { data: userData, error: createAuthError } = await supabaseAdmin.auth.admin.createUser({
       email: email.trim(),
       password: password,
-      email_confirm: true, // ยืนยันอีเมลทันที ไม่ยิง SMTP
+      email_confirm: true,
       user_metadata: {
         full_name: fullName.trim(),
         role: role,
-        instrument: role === 'Band Manager' ? 'Band Manager' : instrument,
+        instrument: selectedInstrument,
       },
     });
 
@@ -91,22 +95,43 @@ export async function POST(request: Request) {
       targetBandId = createdBand.id;
     }
 
-    // 4. บันทึกข้อมูลลงตาราง profiles
+    // 4. บันทึกข้อมูลลงตาราง profiles (รวม active_band_id และเครื่องดนตรีจริง)
     const { error: profileError } = await supabaseAdmin
       .from('profiles')
-      .upsert({
-        id: userId,
-        full_name: fullName.trim(),
-        role: role,
-        instrument: role === 'Band Manager' ? 'Band Manager' : instrument,
-        band_id: targetBandId,
-      }, { onConflict: 'id' });
+      .upsert(
+        {
+          id: userId,
+          full_name: fullName.trim(),
+          role: role,
+          instrument: selectedInstrument,
+          band_id: targetBandId,
+          active_band_id: targetBandId,
+        },
+        { onConflict: 'id' }
+      );
 
     if (profileError) {
       return NextResponse.json(
         { error: `บันทึกโปรไฟล์ไม่สำเร็จ: ${profileError.message}` },
         { status: 500 }
       );
+    }
+
+    // 5. บันทึกลงตาราง band_members เพื่อรองรับระบบอยู่หลายวง
+    if (targetBandId) {
+      const { error: bmError } = await supabaseAdmin.from('band_members').upsert(
+        {
+          band_id: targetBandId,
+          user_id: userId,
+          role: role === 'Band Manager' ? 'manager' : 'member',
+          instrument: selectedInstrument,
+        },
+        { onConflict: 'band_id,user_id' }
+      );
+
+      if (bmError) {
+        console.warn('Insert band_members warning:', bmError.message);
+      }
     }
 
     return NextResponse.json({ success: true, userId });
