@@ -39,6 +39,8 @@ import {
   Disc3,
   Radio,
   Clock,
+  ArrowLeftRight,
+  ExternalLink,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -282,11 +284,20 @@ function PracticeStackContent() {
   const [selectedMemberId, setSelectedMemberId] = useState<string>(urlMemberId || '');
 
   const [sessions, setSessions] = useState<PracticeSession[]>([]);
+  const [availableSongs, setAvailableSongs] = useState<ReferenceSongInfo[]>([]);
   const [songMap, setSongMap] = useState<Record<string, ReferenceSongInfo>>({});
   const [searchSessionTerm, setSearchSessionTerm] = useState('');
+  const [isSearchDropdownOpen, setIsSearchDropdownOpen] = useState(false);
+  const searchContainerRef = useRef<HTMLDivElement>(null);
+
   const [selectedSession, setSelectedSession] = useState<PracticeSession | null>(null);
   const [highlights, setHighlights] = useState<SmartHighlight[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // ระบบเลือก / สลับเพลงต้นฉบับที่ใช้เทียบ
+  const [isCompareModalOpen, setIsCompareModalOpen] = useState(false);
+  const [pendingCompareSongId, setPendingCompareSongId] = useState<string>('');
+  const [savingCompareSong, setSavingCompareSong] = useState(false);
 
   const [activeErrorTab, setActiveErrorTab] = useState<'All' | 'Tempo' | 'Precision' | 'Key'>('All');
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
@@ -344,6 +355,24 @@ function PracticeStackContent() {
         chartLine: '#0ea5e9',
       };
 
+  // ปิดรายการค้นหาเมื่อคลิกพื้นที่อื่น
+  useEffect(() => {
+    const handleOutside = (e: MouseEvent | TouchEvent) => {
+      if (
+        searchContainerRef.current &&
+        !searchContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsSearchDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('touchstart', handleOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('touchstart', handleOutside);
+    };
+  }, []);
+
   useEffect(() => {
     if (urlMemberId) setSelectedMemberId(urlMemberId);
   }, [urlMemberId]);
@@ -364,14 +393,8 @@ function PracticeStackContent() {
           .select('user_id, role, instrument')
           .eq('band_id', bandId);
 
-        const { data: legacyRows } = await supabase
-          .from('profiles')
-          .select('id, full_name, instrument, role')
-          .eq('band_id', bandId);
-
         const idSet = new Set<string>([user.id]);
         (bmRows || []).forEach((r: any) => idSet.add(r.user_id));
-        (legacyRows || []).forEach((r: any) => idSet.add(r.id));
 
         const { data: profilesData } = await supabase
           .from('profiles')
@@ -431,6 +454,29 @@ function PracticeStackContent() {
 
         const targetMemberId = isManager ? selectedMemberId || urlMemberId || user.id : user.id;
 
+        // โหลดรายการเพลงทั้งหมดในคลังของวง/ผู้ใช้ เพื่อให้สามารถเลือกหรือสลับเพลงเทียบได้
+        let songsQuery = supabase
+          .from('songs')
+          .select('id, title, artist, bpm, key_signature')
+          .order('created_at', { ascending: false });
+
+        if (bandId) {
+          songsQuery = songsQuery.eq('band_id', bandId);
+        } else {
+          songsQuery = songsQuery.is('band_id', null);
+        }
+
+        const { data: allSongsData } = await songsQuery;
+        const map: Record<string, ReferenceSongInfo> = {};
+        if (allSongsData) {
+          setAvailableSongs(allSongsData);
+          allSongsData.forEach((s: any) => {
+            map[s.id] = s;
+          });
+        } else {
+          setAvailableSongs([]);
+        }
+
         let query = supabase.from('practice_sessions').select('*');
 
         if (bandId) {
@@ -449,25 +495,25 @@ function PracticeStackContent() {
         const sessionList: PracticeSession[] = data || [];
         setSessions(sessionList);
 
-        const songIds = Array.from(
-          new Set(sessionList.map((s) => s.song_id).filter(Boolean) as string[])
+        // เติมข้อมูลเพลงต้นฉบับกรณีมี song_id ที่อยู่นอกเหนือรายการข้างต้น
+        const missingSongIds = Array.from(
+          new Set(
+            sessionList
+              .map((s) => s.song_id)
+              .filter((sid): sid is string => Boolean(sid) && !map[sid as string])
+          )
         );
-        if (songIds.length > 0) {
-          const { data: songsData } = await supabase
+        if (missingSongIds.length > 0) {
+          const { data: extraSongs } = await supabase
             .from('songs')
             .select('id, title, artist, bpm, key_signature')
-            .in('id', songIds);
+            .in('id', missingSongIds);
 
-          if (songsData) {
-            const map: Record<string, ReferenceSongInfo> = {};
-            songsData.forEach((s: any) => {
-              map[s.id] = s;
-            });
-            setSongMap(map);
-          }
-        } else {
-          setSongMap({});
+          (extraSongs || []).forEach((s: any) => {
+            map[s.id] = s;
+          });
         }
+        setSongMap(map);
 
         if (sessionList.length > 0) {
           if (urlSessionId && !keepSelection) {
@@ -605,6 +651,87 @@ function PracticeStackContent() {
       playerRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
+
+  // กดเลือกผลลัพธ์จากการค้นหา เพื่อเปิดดูและเล่นคลิปซ้อมนั้นทันที
+  const handleSelectSearchedSession = (session: PracticeSession) => {
+    const isAlreadyCurrent = selectedSession?.id === session.id;
+    selectSessionAndRemember(session);
+    setIsSearchDropdownOpen(false);
+    router.replace(
+      isManager && selectedMemberId
+        ? `/stack?memberId=${selectedMemberId}&sessionId=${session.id}`
+        : `/stack?sessionId=${session.id}`
+    );
+
+    setTimeout(() => {
+      const el = playerRef.current;
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (isAlreadyCurrent && el.paused) {
+          el.play().catch(() => {});
+        }
+      }
+    }, 120);
+  };
+
+  // เปิดหน้าต่างเลือกหรือสลับเพลงต้นฉบับที่ใช้เทียบ
+  const openCompareSongModal = () => {
+    if (!selectedSession) return;
+    setPendingCompareSongId(selectedSession.song_id || '');
+    setIsCompareModalOpen(true);
+  };
+
+  // ยืนยันการเลือกหรือสลับเพลงที่ใช้เทียบ และเริ่มวิเคราะห์ใหม่
+  const handleConfirmCompareSong = async () => {
+    if (!selectedSession?.id) return;
+    setSavingCompareSong(true);
+
+    try {
+      const chosenSong = pendingCompareSongId ? songMap[pendingCompareSongId] : null;
+      const nextSongId = chosenSong ? chosenSong.id : null;
+      const nextBpm = chosenSong ? Number(chosenSong.bpm) || selectedSession.bpm : selectedSession.bpm;
+      const nextKey = chosenSong
+        ? normalizeKeyId(chosenSong.key_signature)
+        : selectedSession.key_signature;
+
+      const { error } = await supabase
+        .from('practice_sessions')
+        .update({
+          song_id: nextSongId,
+          bpm: nextBpm,
+          key_signature: nextKey,
+          status: 'pending_analysis',
+        })
+        .eq('id', selectedSession.id);
+
+      if (error) throw error;
+
+      const updatedFields = {
+        song_id: nextSongId,
+        bpm: nextBpm,
+        key_signature: nextKey,
+        status: 'pending_analysis',
+      };
+
+      setSelectedSession((prev) => (prev ? { ...prev, ...updatedFields } : null));
+      setSessions((prev) =>
+        prev.map((s) => (s.id === selectedSession.id ? { ...s, ...updatedFields } : s))
+      );
+
+      triggerSessionAnalysis(selectedSession.id);
+      setIsCompareModalOpen(false);
+      showToast(
+        chosenSong
+          ? `เปลี่ยนเพลงเทียบเป็น "${chosenSong.title}" และเริ่มวิเคราะห์ใหม่แล้ว`
+          : 'เปลี่ยนเป็นโหมดซ้อมอิสระและเริ่มวิเคราะห์ใหม่แล้ว',
+        'success'
+      );
+    } catch (err: any) {
+      showToast(`บันทึกเพลงเทียบไม่สำเร็จ: ${err.message}`, 'error');
+    } finally {
+      setSavingCompareSong(false);
+    }
+  };
 
   const togglePlayPause = async () => {
     const el = playerRef.current;
@@ -974,7 +1101,6 @@ function PracticeStackContent() {
     }
   };
 
-  // ลบคำแนะนำหลังจากยืนยันใน Custom Modal
   const handleConfirmDeleteComment = async () => {
     if (!selectedSession?.id || !isManager || !deletingComment) return;
     setIsDeletingComment(true);
@@ -1085,9 +1211,16 @@ function PracticeStackContent() {
     if (!searchSessionTerm.trim()) return true;
     const q = searchSessionTerm.toLowerCase();
     const title = (s.title || s.session_title || '').toLowerCase();
-    const refSongTitle = s.song_id ? (songMap[s.song_id]?.title || '').toLowerCase() : '';
+    const refSong = s.song_id ? songMap[s.song_id] : null;
+    const refSongTitle = (refSong?.title || '').toLowerCase();
+    const refSongArtist = (refSong?.artist || '').toLowerCase();
     const dateStr = new Date(s.created_at).toLocaleDateString('th-TH');
-    return title.includes(q) || refSongTitle.includes(q) || dateStr.includes(q);
+    return (
+      title.includes(q) ||
+      refSongTitle.includes(q) ||
+      refSongArtist.includes(q) ||
+      dateStr.includes(q)
+    );
   });
 
   const filteredHighlights = highlights.filter((h) => {
@@ -1105,11 +1238,12 @@ function PracticeStackContent() {
   const telemetry = selectedSession?.warping_path_json || null;
   const keyHighlight = highlights.find((h) => h.error_type === 'Key');
   const referenceSong = selectedSession?.song_id ? songMap[selectedSession.song_id] : null;
+  const pendingPreviewSong = pendingCompareSongId ? songMap[pendingCompareSongId] : null;
   const isBandRehearsalClip = Boolean(
     selectedSession &&
       (selectedSession.session_scope === 'band' || selectedSession.is_band_rehearsal)
   );
-  const canDeleteSelected = Boolean(
+  const canEditSelected = Boolean(
     selectedSession && (isManager || selectedSession.user_id === currentUserId)
   );
 
@@ -1203,18 +1337,101 @@ function PracticeStackContent() {
             </div>
           </div>
 
-          {/* ช่องค้นหาเพลงและรายการเลือกรอบซ้อม (ป้องกันปุ่มลบเด้งออกขวาบนมือถือ) */}
+          {/* ช่องค้นหาชื่อคลิปซ้อม หรือเพลงต้นฉบับ (กดเลือกรายการที่ค้นหาเพื่อเปิดเล่นและดูผลวิเคราะห์ได้ทันที) */}
           {sessions.length > 0 && (
             <div className="flex flex-col sm:flex-row gap-2 w-full min-w-0">
-              <div className="relative flex-1 min-w-0">
+              <div ref={searchContainerRef} className="relative flex-1 min-w-0">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
                 <input
                   type="text"
                   value={searchSessionTerm}
-                  onChange={(e) => setSearchSessionTerm(e.target.value)}
+                  onFocus={() => setIsSearchDropdownOpen(true)}
+                  onChange={(e) => {
+                    setSearchSessionTerm(e.target.value);
+                    setIsSearchDropdownOpen(true);
+                  }}
                   placeholder="ค้นหาชื่อคลิปซ้อม หรือเพลงต้นฉบับ..."
-                  className="w-full bg-[#0f1422] border border-slate-800 rounded-xl pl-8 pr-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-slate-600 transition"
+                  className="w-full bg-[#0f1422] border border-slate-800 rounded-xl pl-8 pr-8 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-slate-600 transition"
                 />
+                {searchSessionTerm && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSearchSessionTerm('');
+                      setIsSearchDropdownOpen(false);
+                    }}
+                    className="absolute right-2.5 top-2 text-slate-500 hover:text-white p-0.5"
+                    title="ล้างคำค้นหา"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+
+                {/* รายการผลลัพธ์การค้นหาแบบคลิกเปิดดูคลิปได้ทันที */}
+                {isSearchDropdownOpen && searchSessionTerm.trim() !== '' && (
+                  <div className="absolute left-0 right-0 top-full mt-1.5 bg-[#101626] border border-slate-700 rounded-2xl shadow-2xl overflow-hidden z-40 max-h-72 overflow-y-auto divide-y divide-slate-800/70">
+                    {filteredSessions.length === 0 ? (
+                      <div className="px-4 py-5 text-center text-xs text-slate-400">
+                        ไม่พบคลิปซ้อมหรือเพลงต้นฉบับที่ตรงกับ &quot;{searchSessionTerm}&quot;
+                      </div>
+                    ) : (
+                      filteredSessions.map((item) => {
+                        const itemRefSong = item.song_id ? songMap[item.song_id] : null;
+                        const isCurrent = selectedSession?.id === item.id;
+                        const itemAcc = item.accuracy_score ?? item.accuracy;
+
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectSearchedSession(item)}
+                            className={`w-full text-left px-3.5 py-2.5 flex items-center justify-between gap-3 transition ${
+                              isCurrent
+                                ? 'bg-slate-800/90'
+                                : 'hover:bg-slate-800/60'
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center space-x-1.5">
+                                <span className="text-xs font-bold text-white truncate">
+                                  {item.title || item.session_title || 'รอบซ้อม'}
+                                </span>
+                                {isCurrent && (
+                                  <span
+                                    className={`text-[9px] px-1.5 py-0.2 rounded font-semibold shrink-0 ${roleTheme.highlightBadge}`}
+                                  >
+                                    กำลังดูอยู่
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400 mt-0.5">
+                                <span className="truncate">
+                                  เพลงเทียบ: {itemRefSong ? itemRefSong.title : 'ซ้อมอิสระ'}
+                                </span>
+                                <span>•</span>
+                                <span>
+                                  {new Date(item.created_at).toLocaleDateString('th-TH')}
+                                </span>
+                                {itemAcc != null && (
+                                  <>
+                                    <span>•</span>
+                                    <span className={roleTheme.accentText}>
+                                      แม่นยำ {Number(itemAcc).toFixed(0)}%
+                                    </span>
+                                  </>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="w-7 h-7 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0 text-slate-200">
+                              <Play className="w-3 h-3 fill-current ml-0.5" />
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
               </div>
 
               <div className="flex items-center gap-1.5 bg-[#0f1422] border border-slate-800 rounded-xl pl-3 pr-1.5 py-1 text-xs w-full sm:w-auto sm:min-w-[270px] sm:max-w-[360px] min-w-0">
@@ -1244,7 +1461,7 @@ function PracticeStackContent() {
                   )}
                 </select>
 
-                {canDeleteSelected && selectedSession && (
+                {canEditSelected && selectedSession && (
                   <button
                     type="button"
                     onClick={() => setDeletingSession(selectedSession)}
@@ -1274,8 +1491,8 @@ function PracticeStackContent() {
           </div>
         ) : (
           <>
-            {/* แถบแสดงชื่อเพลงต้นฉบับที่เทียบและป้ายซ้อมรวมวง */}
-            <div className="flex flex-wrap items-center justify-between gap-2 p-3.5 rounded-2xl bg-[#0f1422] border border-slate-800/90">
+            {/* แถบแสดงชื่อเพลงต้นฉบับที่เทียบ + ปุ่มเลือกหรือสลับเพลงเทียบ */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3.5 rounded-2xl bg-[#0f1422] border border-slate-800/90">
               <div className="flex items-center space-x-2.5 min-w-0">
                 <div className="w-9 h-9 rounded-xl bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0">
                   <Disc3 className={`w-4 h-4 ${roleTheme.accentText}`} />
@@ -1285,12 +1502,12 @@ function PracticeStackContent() {
                   <p className="text-xs sm:text-sm font-bold text-white truncate">
                     {referenceSong
                       ? `${referenceSong.title} — ${referenceSong.artist}`
-                      : 'ซ้อมอิสระ (ไม่ได้เทียบกับเพลงต้นฉบับในคลัง)'}
+                      : 'ยังไม่ได้เลือกเพลงเทียบ (ซ้อมอิสระ)'}
                   </p>
                 </div>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 {referenceSong && (
                   <span className="text-[11px] px-2.5 py-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300">
                     {referenceSong.bpm} จังหวะ/นาที • คีย์ {formatKeyThai(referenceSong.key_signature)}
@@ -1301,6 +1518,21 @@ function PracticeStackContent() {
                     <Users className="w-3 h-3" />
                     <span>ซ้อมรวมวง</span>
                   </span>
+                )}
+
+                {canEditSelected && (
+                  <button
+                    type="button"
+                    onClick={openCompareSongModal}
+                    className={`inline-flex items-center space-x-1.5 px-3 py-1.5 rounded-xl text-xs font-semibold border transition ${
+                      referenceSong
+                        ? 'bg-slate-900 hover:bg-slate-800 border-slate-700 text-slate-200'
+                        : 'bg-amber-950/70 hover:bg-amber-900/80 border-amber-700/80 text-amber-200'
+                    }`}
+                  >
+                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <span>{referenceSong ? 'สลับเพลงเทียบ' : 'เลือกเพลงเทียบ'}</span>
+                  </button>
                 )}
               </div>
             </div>
@@ -2087,6 +2319,145 @@ function PracticeStackContent() {
           </>
         )}
       </main>
+
+      {/* หน้าต่างเลือกหรือสลับเพลงต้นฉบับที่ใช้เทียบ (ให้ตรวจสอบรายละเอียดก่อนกดยืนยัน) */}
+      {isCompareModalOpen && selectedSession && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#0f1422] border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
+            <div className="flex items-center justify-between pb-2.5 border-b border-slate-800">
+              <div className="flex items-center space-x-2">
+                <Disc3 className={`w-4 h-4 ${roleTheme.accentText}`} />
+                <h3 className="text-sm font-bold text-white">
+                  เลือกหรือสลับเพลงต้นฉบับที่ใช้เทียบ
+                </h3>
+              </div>
+              <button
+                type="button"
+                disabled={savingCompareSong}
+                onClick={() => setIsCompareModalOpen(false)}
+                className="text-slate-400 hover:text-white p-1"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-xs font-semibold text-slate-300 block">
+                เลือกเพลงต้นฉบับจากคลังเพลง
+              </label>
+              <select
+                value={pendingCompareSongId}
+                onChange={(e) => setPendingCompareSongId(e.target.value)}
+                className="w-full bg-[#161b2a] border border-slate-700 rounded-xl px-3.5 py-2.5 text-xs text-white focus:outline-none focus:border-slate-500 cursor-pointer"
+              >
+                <option value="" className="bg-[#0f1422]">
+                  -- ซ้อมอิสระ (ไม่เทียบกับเพลงต้นฉบับ) --
+                </option>
+                {availableSongs.map((s) => (
+                  <option key={s.id} value={s.id} className="bg-[#0f1422]">
+                    {s.title} — {s.artist} ({s.bpm} BPM | {formatKeyThai(s.key_signature)})
+                  </option>
+                ))}
+              </select>
+
+              {availableSongs.length === 0 && (
+                <div className="p-3 rounded-xl bg-amber-950/40 border border-amber-800/70 text-[11px] text-amber-200 space-y-1.5">
+                  <p>ยังไม่มีเพลงต้นฉบับในคลังเพลง คุณสามารถไปอัปโหลดเพลงต้นฉบับก่อนได้</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsCompareModalOpen(false);
+                      router.push('/songs');
+                    }}
+                    className="inline-flex items-center space-x-1 text-amber-300 underline font-semibold"
+                  >
+                    <span>ไปที่หน้าคลังเพลง</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* กล่องแสดงรายละเอียดเพลงที่เลือกให้ผู้ใช้ตรวจสอบความถูกต้องก่อนยืนยัน */}
+            <div className="p-4 rounded-2xl bg-[#141b2e] border border-slate-700/80 space-y-2.5">
+              <span className="text-[11px] font-semibold text-slate-400 block">
+                ตรวจสอบข้อมูลเพลงที่จะใช้เปรียบเทียบ:
+              </span>
+
+              {pendingPreviewSong ? (
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">ชื่อเพลง:</span>
+                    <span className="font-bold text-white text-right">
+                      {pendingPreviewSong.title}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">ศิลปิน:</span>
+                    <span className="text-slate-200 text-right">
+                      {pendingPreviewSong.artist || '-'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">ความเร็ว (BPM):</span>
+                    <span className="font-mono font-bold text-emerald-400">
+                      {pendingPreviewSong.bpm} จังหวะ/นาที
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-slate-400">คีย์ต้นฉบับ:</span>
+                    <span className="font-bold text-sky-400">
+                      {formatKeyThai(pendingPreviewSong.key_signature)}
+                    </span>
+                  </div>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-300">
+                  โหมดซ้อมอิสระ — วิเคราะห์ตามความเร็ว{' '}
+                  <span className="font-mono font-bold text-white">{selectedSession.bpm} BPM</span>{' '}
+                  และคีย์{' '}
+                  <span className="font-bold text-white">
+                    {formatKeyThai(selectedSession.key_signature)}
+                  </span>{' '}
+                  ที่ตั้งค่าไว้ในรอบซ้อมนี้
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center space-x-2.5 pt-1">
+              <button
+                type="button"
+                disabled={savingCompareSong}
+                onClick={() => setIsCompareModalOpen(false)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={
+                  savingCompareSong ||
+                  (pendingCompareSongId || null) === (selectedSession.song_id || null)
+                }
+                onClick={handleConfirmCompareSong}
+                className={`flex-[1.4] py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center space-x-1.5 disabled:bg-slate-800 disabled:text-slate-500 ${roleTheme.primaryBtn}`}
+              >
+                {savingCompareSong ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    <span>กำลังบันทึก...</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    <span>ยืนยันและเริ่มวิเคราะห์เทียบ</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* หน้าต่างยืนยันการลบรอบซ้อม */}
       {deletingSession && (

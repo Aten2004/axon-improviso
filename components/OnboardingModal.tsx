@@ -5,11 +5,12 @@ import { Crown, Users, Music2, Loader2, Sparkles } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 
 const USER_ROLE_OPTIONS = [
-  'กลองชุด (Drums)',
+  'นักร้อง (Vocal)',
   'กีตาร์ (Guitar)',
   'เบส (Bass)',
-  'นักร้อง (Vocal)',
-  'คีย์บอร์ด (Keyboard)',
+  'กลอง (Drums)',
+  'คีย์บอร์ด / เปียโน (Keyboard / Piano)',
+  'เครื่องเป่า (Wind / Brass)',
   'อื่น ๆ (Extra)',
 ];
 
@@ -24,7 +25,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
   const [fullName, setFullName] = useState('');
   const [bandName, setBandName] = useState('');
   const [inviteCode, setInviteCode] = useState('');
-  const [instrument, setInstrument] = useState('กลองชุด (Drums)');
+  const [instrument, setInstrument] = useState('นักร้อง (Vocal)');
   const [errorMessage, setErrorMessage] = useState('');
   const [userId, setUserId] = useState<string | null>(null);
   const [userAvatar, setUserAvatar] = useState<string | null>(null);
@@ -188,7 +189,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
                 onClick={() => {
                   setRole('Band Member');
                   if (instrument === 'ไม่ระบุ (ผู้จัดการอย่างเดียว)') {
-                    setInstrument('กลองชุด (Drums)');
+                    setInstrument('นักร้อง (Vocal)');
                   }
                 }}
                 className={`p-3 rounded-2xl border text-left transition flex flex-col justify-between ${
@@ -267,7 +268,7 @@ export default function OnboardingModal({ onCompleted }: OnboardingModalProps) {
           {/* เลือกบทบาทผู้ใช้งาน */}
           <div>
             <div className="flex items-center justify-between mb-1">
-              <label className="text-xs text-slate-400">บทบาทผู้ใช้งาน</label>
+              <label className="text-xs text-slate-400">ตำแหน่งในวงดนตรี</label>
               {role === 'Band Manager' && (
                 <span className="text-[10px] text-slate-500">
                   แสดงคู่กัน เช่น ผู้จัดการวง / นักร้อง

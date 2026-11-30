@@ -19,6 +19,9 @@ interface KeySelectorProps {
   layout?: 'dropup' | 'inline';
 }
 
+const formatKeyThaiDisplay = (keyId: string) =>
+  keyId.replace(' Major', ' เมเจอร์').replace(' Minor', ' ไมเนอร์');
+
 export default function KeySelector({
   value,
   onChange,
@@ -135,10 +138,14 @@ export default function KeySelector({
       <div className="mt-2.5 pt-2.5 border-t border-zinc-800">
         <div className="flex items-center justify-between text-[11px] text-zinc-400 mb-1.5">
           <span>
-            คอร์ดในคีย์ <strong className="text-white">{selectedInfo.id}</strong>
+            คอร์ดในคีย์{' '}
+            <strong className="text-white">{formatKeyThaiDisplay(selectedInfo.id)}</strong>
           </span>
           <span>
-            คีย์สัมพันธ์: <strong className="text-zinc-200">{selectedInfo.relative}</strong>
+            คีย์สัมพันธ์:{' '}
+            <strong className="text-zinc-200">
+              {formatKeyThaiDisplay(selectedInfo.relative)}
+            </strong>
           </span>
         </div>
         <div className="grid grid-cols-7 gap-1">
@@ -166,7 +173,7 @@ export default function KeySelector({
 
       {/* Drop-up Panel (สำหรับหน้าห้องซ้อม) */}
       {isOpen && layout === 'dropup' && (
-        <div className="absolute bottom-full left-0 mb-2 z-50 w-full min-w-[290px] sm:min-w-[340px] rounded-2xl bg-zinc-950 border border-zinc-700 shadow-2xl p-3.5">
+        <div className="absolute bottom-full left-0 mb-2 z-50 w-full max-w-[calc(100vw-2rem)] sm:min-w-[340px] rounded-2xl bg-zinc-950 border border-zinc-700 shadow-2xl p-3.5">
           {renderPanelContent()}
         </div>
       )}

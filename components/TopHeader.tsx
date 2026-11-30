@@ -73,8 +73,10 @@ const formatCompactRole = (isManager: boolean, instrument?: string | null) => {
   return hasRealInst ? shortInst : 'นักดนตรี';
 };
 
-const isActionableManagerInvite = (type?: string) =>
-  type === 'manager_invite_co' || type === 'manager_invite_transfer';
+const isActionableRoleNotif = (type?: string) =>
+  type === 'manager_invite_co' ||
+  type === 'manager_invite_transfer' ||
+  type === 'manager_request';
 
 export default function TopHeader() {
   const pathname = usePathname();
@@ -88,10 +90,14 @@ export default function TopHeader() {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState<string | null>(null);
   const [respondingNotifId, setRespondingNotifId] = useState<string | null>(null);
+  const [confirmRoleAction, setConfirmRoleAction] = useState<{
+    notif: NotificationItem;
+    decision: 'accept' | 'decline';
+  } | null>(null);
   const notifRef = useRef<HTMLDivElement>(null);
 
   const unreadCount = notifications.filter(
-    (n) => !n.is_read || isActionableManagerInvite(n.type)
+    (n) => !n.is_read || isActionableRoleNotif(n.type)
   ).length;
 
   useEffect(() => {
@@ -131,6 +137,22 @@ export default function TopHeader() {
             }
           }
         )
+        .on(
+          'postgres_changes',
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'notifications',
+            filter: `recipient_user_id=eq.${user.id}`,
+          },
+          (payload: any) => {
+            if (payload.new && isMounted) {
+              setNotifications((prev) =>
+                prev.map((n) => (n.id === payload.new.id ? { ...n, ...payload.new } : n))
+              );
+            }
+          }
+        )
         .subscribe();
     };
 
@@ -147,6 +169,7 @@ export default function TopHeader() {
   // ปิดกล่องแจ้งเตือนเมื่อคลิกข้างนอก
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent | TouchEvent) => {
+      if (confirmRoleAction) return;
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setIsNotifOpen(false);
       }
@@ -157,7 +180,7 @@ export default function TopHeader() {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('touchstart', handleClickOutside);
     };
-  }, []);
+  }, [confirmRoleAction]);
 
   const markAsRead = async (notifId: string) => {
     setNotifications((prev) =>
@@ -169,7 +192,7 @@ export default function TopHeader() {
   const markAllAsRead = async () => {
     if (!currentUserId) return;
     const normalUnreadIds = notifications
-      .filter((n) => !n.is_read && !isActionableManagerInvite(n.type))
+      .filter((n) => !n.is_read && !isActionableRoleNotif(n.type))
       .map((n) => n.id);
 
     if (normalUnreadIds.length === 0) return;
@@ -183,32 +206,41 @@ export default function TopHeader() {
       .in('id', normalUnreadIds);
   };
 
-  // ตอบรับหรือปฏิเสธคำเชิญเป็นผู้จัดการวงผ่าน RPC บน Supabase
-  const handleRespondManagerInvite = async (
-    notif: NotificationItem,
-    decision: 'accept' | 'decline'
-  ) => {
-    if (!currentUserId || !notif.band_id) return;
+  // ดำเนินการตอบรับหรือปฏิเสธคำเชิญ / คำขอสิทธิ์ผู้จัดการวงผ่าน RPC บน Supabase
+  const executeRespondRoleNotification = async () => {
+    if (!confirmRoleAction || !currentUserId) return;
+    const { notif, decision } = confirmRoleAction;
+    if (!notif.band_id) return;
+
     setRespondingNotifId(notif.id);
 
     try {
-      const { error } = await supabase.rpc('respond_manager_invite', {
+      const isRequest = notif.type === 'manager_request';
+      const rpcName = isRequest ? 'respond_manager_request' : 'respond_manager_invite';
+
+      const { error } = await supabase.rpc(rpcName, {
         p_notif_id: notif.id,
         p_decision: decision,
       });
 
       if (error) throw error;
 
-      const nextType =
-        decision === 'accept' ? 'manager_invite_accepted' : 'manager_invite_declined';
+      const nextType = isRequest
+        ? decision === 'accept'
+          ? 'manager_request_approved'
+          : 'manager_request_rejected'
+        : decision === 'accept'
+          ? 'manager_invite_accepted'
+          : 'manager_invite_declined';
 
       setNotifications((prev) =>
         prev.map((n) =>
           n.id === notif.id ? { ...n, is_read: true, type: nextType } : n
         )
       );
+      setConfirmRoleAction(null);
 
-      if (decision === 'accept') {
+      if (!isRequest && decision === 'accept') {
         window.location.reload();
       }
     } catch (err: any) {
@@ -222,7 +254,9 @@ export default function TopHeader() {
     if (
       type === 'manager_invite_co' ||
       type === 'manager_invite_transfer' ||
-      type === 'manager_invite_accepted'
+      type === 'manager_invite_accepted' ||
+      type === 'manager_request' ||
+      type === 'manager_request_approved'
     ) {
       return <Crown className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />;
     }
@@ -235,7 +269,12 @@ export default function TopHeader() {
     if (type === 'analysis_failed') {
       return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />;
     }
-    if (type === 'member_left' || type === 'member_kicked' || type === 'manager_invite_declined') {
+    if (
+      type === 'member_left' ||
+      type === 'member_kicked' ||
+      type === 'manager_invite_declined' ||
+      type === 'manager_request_rejected'
+    ) {
       return <UserMinus className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />;
     }
     if (type === 'song_deleted' || type === 'practice_deleted') {
@@ -382,7 +421,7 @@ export default function TopHeader() {
                     </div>
                     <div className="flex items-center space-x-2">
                       {notifications.some(
-                        (n) => !n.is_read && !isActionableManagerInvite(n.type)
+                        (n) => !n.is_read && !isActionableRoleNotif(n.type)
                       ) && (
                         <button
                           type="button"
@@ -415,13 +454,14 @@ export default function TopHeader() {
                       </div>
                     ) : (
                       notifications.map((n) => {
-                        const isPendingManagerInvite = isActionableManagerInvite(n.type);
+                        const isPendingAction = isActionableRoleNotif(n.type);
+                        const isManagerRequest = n.type === 'manager_request';
 
                         return (
                           <div
                             key={n.id}
                             onClick={() => {
-                              if (!isPendingManagerInvite) {
+                              if (!isPendingAction) {
                                 if (!n.is_read) markAsRead(n.id);
                                 if (n.type === 'song_separated') {
                                   setIsNotifOpen(false);
@@ -433,13 +473,13 @@ export default function TopHeader() {
                               }
                             }}
                             className={`w-full text-left px-4 py-3.5 flex items-start space-x-3 transition ${
-                              isPendingManagerInvite
+                              isPendingAction
                                 ? 'bg-rose-950/20'
                                 : 'cursor-pointer hover:bg-slate-800/50'
-                            } ${!n.is_read || isPendingManagerInvite ? 'bg-slate-900/65' : 'opacity-75'}`}
+                            } ${!n.is_read || isPendingAction ? 'bg-slate-900/65' : 'opacity-75'}`}
                           >
                             <div className="w-2 pt-2 shrink-0 flex justify-center">
-                              {(!n.is_read || isPendingManagerInvite) && (
+                              {(!n.is_read || isPendingAction) && (
                                 <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
                               )}
                             </div>
@@ -456,15 +496,15 @@ export default function TopHeader() {
                                 {n.message}
                               </p>
 
-                              {/* ปุ่มยืนยัน / ปฏิเสธ ตำแหน่งผู้จัดการวง */}
-                              {isPendingManagerInvite && (
+                              {/* ปุ่มอนุมัติ / ยืนยัน / ปฏิเสธ ตำแหน่งผู้จัดการวง */}
+                              {isPendingAction && (
                                 <div className="flex items-center space-x-2 mt-2.5">
                                   <button
                                     type="button"
                                     disabled={respondingNotifId === n.id}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleRespondManagerInvite(n, 'accept');
+                                      setConfirmRoleAction({ notif: n, decision: 'accept' });
                                     }}
                                     className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center space-x-1 transition shadow-sm"
                                   >
@@ -473,14 +513,14 @@ export default function TopHeader() {
                                     ) : (
                                       <Check className="w-3.5 h-3.5" />
                                     )}
-                                    <span>ยืนยัน</span>
+                                    <span>{isManagerRequest ? 'อนุมัติ' : 'ยืนยัน'}</span>
                                   </button>
                                   <button
                                     type="button"
                                     disabled={respondingNotifId === n.id}
                                     onClick={(e) => {
                                       e.stopPropagation();
-                                      handleRespondManagerInvite(n, 'decline');
+                                      setConfirmRoleAction({ notif: n, decision: 'decline' });
                                     }}
                                     className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-800 hover:bg-red-950/80 border border-slate-700 hover:border-red-800 text-slate-200 hover:text-red-300 text-[11px] font-semibold flex items-center justify-center space-x-1 transition"
                                   >
@@ -499,6 +539,18 @@ export default function TopHeader() {
                               {n.type === 'manager_invite_declined' && (
                                 <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400">
                                   ปฏิเสธคำเชิญแล้ว
+                                </span>
+                              )}
+
+                              {n.type === 'manager_request_approved' && (
+                                <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
+                                  อนุมัติสิทธิ์ผู้จัดการวงแล้ว
+                                </span>
+                              )}
+
+                              {n.type === 'manager_request_rejected' && (
+                                <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400">
+                                  ปฏิเสธคำขอสิทธิ์ผู้จัดการแล้ว
                                 </span>
                               )}
 
@@ -560,6 +612,63 @@ export default function TopHeader() {
           </div>
         </div>
       </header>
+
+      {/* หน้าต่างยืนยันการเปลี่ยนตำแหน่งจากแจ้งเตือน */}
+      {confirmRoleAction && (
+        <div className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-[#0f1422] border border-slate-800 rounded-3xl p-5 shadow-2xl text-center space-y-4">
+            <div
+              className={`w-12 h-12 rounded-2xl border flex items-center justify-center mx-auto ${
+                confirmRoleAction.decision === 'accept'
+                  ? 'bg-emerald-950/80 border-emerald-800 text-emerald-400'
+                  : 'bg-rose-950/80 border-rose-800 text-rose-400'
+              }`}
+            >
+              <Crown className="w-6 h-6" />
+            </div>
+            <div className="space-y-1.5">
+              <h3 className="text-sm font-bold text-white">
+                {confirmRoleAction.notif.type === 'manager_request'
+                  ? confirmRoleAction.decision === 'accept'
+                    ? 'ยืนยันอนุมัติสิทธิ์ผู้จัดการ?'
+                    : 'ยืนยันปฏิเสธคำขอสิทธิ์?'
+                  : confirmRoleAction.decision === 'accept'
+                    ? 'ยืนยันรับตำแหน่งผู้จัดการวง?'
+                    : 'ยืนยันปฏิเสธคำเชิญ?'}
+              </h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                {confirmRoleAction.notif.message}
+              </p>
+            </div>
+            <div className="flex items-center space-x-2 pt-1">
+              <button
+                type="button"
+                disabled={respondingNotifId !== null}
+                onClick={() => setConfirmRoleAction(null)}
+                className="flex-1 py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={respondingNotifId !== null}
+                onClick={executeRespondRoleNotification}
+                className={`flex-1 py-2 rounded-xl text-white text-xs font-semibold transition shadow-sm flex items-center justify-center space-x-1 ${
+                  confirmRoleAction.decision === 'accept'
+                    ? 'bg-emerald-600 hover:bg-emerald-500'
+                    : 'bg-rose-600 hover:bg-rose-500'
+                }`}
+              >
+                {respondingNotifId !== null ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <span>ยืนยัน</span>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* หน้าต่างยืนยันออกจากระบบ */}
       {showConfirmLogout && (

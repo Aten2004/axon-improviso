@@ -17,6 +17,9 @@ interface SmartHighlightsModalProps {
   session: {
     id: string;
     title: string;
+    song_id?: string | null;
+    bpm?: number;
+    key_signature?: string;
     media_url: string | null;
     media_type: string;
   };
@@ -32,6 +35,18 @@ const FILTER_TABS: { key: 'All' | 'Tempo' | 'Precision' | 'Key'; label: string }
   { key: 'Key', label: 'คีย์เสียง' },
 ];
 
+function cleanDescriptionText(raw: string): string {
+  return (raw || '')
+    .replace(/^\[[^\]]+\]\s*/, '')
+    .replace(/\s*\((?:Harmonic|Percussive|Vocal Mid|Backing Side|Kick Low|Hi-Hat High|Harmonic \/ Vocal Mid)\)/gi, '')
+    .replace(/\s*\([^)]*%\s*[^)]*\)/g, '')
+    .replace(/\b\d+(\.\d+)?%/g, '')
+    .replace(/\bMajor\b/g, 'เมเจอร์')
+    .replace(/\bMinor\b/g, 'ไมเนอร์')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 export default function SmartHighlightsModal({
   session,
   highlights,
@@ -46,11 +61,15 @@ export default function SmartHighlightsModal({
   const [copied, setCopied] = useState(false);
   const mediaRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
 
+  const isVideo =
+    session.media_type === 'video' ||
+    /\.(mp4|mov|webm|mkv|avi)(\?|$)/i.test(session.media_url || '');
+
   const seekMedia = (seconds: number, id: string) => {
     setSelectedId(id);
     if (mediaRef.current) {
       mediaRef.current.currentTime = Math.max(0, seconds - 1);
-      mediaRef.current.play();
+      mediaRef.current.play().catch(() => {});
     }
   };
 
@@ -88,7 +107,7 @@ export default function SmartHighlightsModal({
       `จุดแก้ไขการซ้อม: ${session.title} (${filteredHighlights.length} จุด)`,
       ...filteredHighlights.map(
         (h, i) =>
-          `${i + 1}. [${h.timestamp_str}] ${formatErrorLabel(h.error_type)} - ${h.description}`
+          `${i + 1}. [${h.timestamp_str}] ${formatErrorLabel(h.error_type)} - ${cleanDescriptionText(h.description)}`
       ),
     ];
     const shareText = lines.join('\n');
@@ -111,6 +130,16 @@ export default function SmartHighlightsModal({
     }
   };
 
+  const handlePracticeAgain = () => {
+    onClose();
+    const params = new URLSearchParams();
+    if (session.song_id) params.set('songId', session.song_id);
+    if (session.title) params.set('song', session.title);
+    if (session.bpm) params.set('bpm', String(session.bpm));
+    if (session.key_signature) params.set('key', session.key_signature);
+    router.push(`/practice?${params.toString()}`);
+  };
+
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="w-full max-w-lg bg-[#0e1626] border border-slate-800 rounded-t-3xl sm:rounded-2xl p-4 sm:p-5 shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto">
@@ -118,7 +147,7 @@ export default function SmartHighlightsModal({
         <div className="flex justify-between items-center mb-3">
           <div>
             <h3 className="text-sm sm:text-base font-bold text-white">ไฮไลต์จุดสำคัญการซ้อม</h3>
-            <span className="text-[11px] text-slate-400 font-mono">เซสชัน: {session.title}</span>
+            <span className="text-[11px] text-slate-400 font-mono">รอบซ้อม: {session.title}</span>
           </div>
           <button onClick={onClose} className="p-1 text-slate-400 hover:text-white">
             <X className="w-5 h-5" />
@@ -128,12 +157,13 @@ export default function SmartHighlightsModal({
         {/* กล่องเล่นสื่อ */}
         <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800 flex items-center justify-center">
           {session.media_url ? (
-            session.media_type === 'video' ? (
+            isVideo ? (
               <video
                 ref={mediaRef as React.RefObject<HTMLVideoElement>}
                 src={session.media_url}
                 className="w-full h-full object-contain"
                 controls
+                playsInline
               />
             ) : (
               <div className="flex flex-col items-center justify-center space-y-3 p-4 w-full">
@@ -149,7 +179,7 @@ export default function SmartHighlightsModal({
           ) : (
             <div className="flex flex-col items-center text-slate-500 text-xs">
               <AlertCircle className="w-6 h-6 mb-1 text-slate-600" />
-              <span>ไม่พบไฟล์สื่อที่บันทึกไว้ในเซสชันนี้</span>
+              <span>ไม่พบไฟล์สื่อที่บันทึกไว้ในรอบซ้อมนี้</span>
             </div>
           )}
         </div>
@@ -198,7 +228,9 @@ export default function SmartHighlightsModal({
                   <span className="font-semibold block text-slate-200">
                     {formatErrorLabel(item.error_type)}
                   </span>
-                  <span className="text-slate-400 text-[11px] leading-snug">{item.description}</span>
+                  <span className="text-slate-400 text-[11px] leading-snug">
+                    {cleanDescriptionText(item.description)}
+                  </span>
                 </div>
               </div>
             ))
@@ -227,10 +259,7 @@ export default function SmartHighlightsModal({
 
           <button
             type="button"
-            onClick={() => {
-              onClose();
-              router.push(`/practice?song=${encodeURIComponent(session.title)}`);
-            }}
+            onClick={handlePracticeAgain}
             className="flex-1 py-2.5 bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold rounded-xl text-xs transition flex items-center justify-center space-x-1.5 shadow-sm"
           >
             <RotateCcw className="w-3.5 h-3.5" />
