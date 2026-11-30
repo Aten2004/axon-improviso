@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useRef, useEffect, Suspense } from 'react';
+import React, { useState, useRef, useEffect, useCallback, Suspense } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import OnboardingModal from '@/components/OnboardingModal';
@@ -22,6 +22,8 @@ import {
   Headphones,
   AlertCircle,
   Disc3,
+  SwitchCamera,
+  CameraOff,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
@@ -58,6 +60,12 @@ function PracticeContent() {
   const paramKey = searchParams.get('key');
 
   const [mode, setMode] = useState<'audio' | 'video' | 'upload'>('audio');
+
+  // การตั้งค่ากล้อง (เริ่มต้นด้วยกล้องหลัง environment)
+  const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
+  const [cameraReady, setCameraReady] = useState(false);
+  const [cameraError, setCameraError] = useState<string | null>(null);
+  const [switchingCamera, setSwitchingCamera] = useState(false);
 
   // ชื่อรอบซ้อม (บังคับตั้งชื่อก่อนกดตกลงเริ่มวิเคราะห์)
   const [sessionTitle, setSessionTitle] = useState(paramSong || '');
@@ -148,23 +156,117 @@ function PracticeContent() {
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const canvasAnimRef = useRef<number | null>(null);
+  const facingModeRef = useRef<'environment' | 'user'>('environment');
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordingStartTimeRef = useRef<number>(0);
   const audioContextRef = useRef<AudioContext | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    facingModeRef.current = facingMode;
+  }, [facingMode]);
+
+  // หยุดการวาดเฟรมลง Canvas
+  const stopCanvasLoop = useCallback(() => {
+    if (canvasAnimRef.current !== null) {
+      cancelAnimationFrame(canvasAnimRef.current);
+      canvasAnimRef.current = null;
+    }
+  }, []);
+
+  // ปิดกล้องและไมโครโฟนทั้งหมด
+  const stopAllMediaStreams = useCallback(() => {
+    stopCanvasLoop();
+    if (streamRef.current) {
+      streamRef.current.getTracks().forEach((track) => track.stop());
+      streamRef.current = null;
+    }
+    if (audioStreamRef.current) {
+      audioStreamRef.current.getTracks().forEach((track) => track.stop());
+      audioStreamRef.current = null;
+    }
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+    }
+    setCameraReady(false);
+  }, [stopCanvasLoop]);
+
+  // เปิดสตรีมกล้องตามทิศทางที่เลือก (หน้า/หลัง) โดยไม่ตัดการอัดหากกำลังบันทึกอยู่
+  const startCameraPreview = useCallback(
+    async (targetFacing: 'environment' | 'user') => {
+      setCameraError(null);
+      setSwitchingCamera(true);
+
+      try {
+        let newVideoStream: MediaStream;
+        try {
+          newVideoStream = await navigator.mediaDevices.getUserMedia({
+            video: {
+              facingMode: { ideal: targetFacing },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+            },
+            audio: false,
+          });
+        } catch {
+          // กรณีอุปกรณ์มีกล้องเดียวหรือไม่รองรับ facingMode ให้เปิดกล้องเริ่มต้นแทน
+          newVideoStream = await navigator.mediaDevices.getUserMedia({
+            video: true,
+            audio: false,
+          });
+        }
+
+        // หยุดแทร็กวิดีโอเก่าหลังได้แทร็กวิดีโอใหม่แล้ว (เพื่อให้สลับได้ลื่นไหลระหว่างอัด)
+        if (streamRef.current) {
+          streamRef.current.getTracks().forEach((track) => track.stop());
+        }
+
+        streamRef.current = newVideoStream;
+
+        if (videoRef.current) {
+          videoRef.current.srcObject = newVideoStream;
+          await videoRef.current.play().catch(() => {});
+        }
+
+        setCameraReady(true);
+      } catch {
+        setCameraReady(false);
+        setCameraError('ไม่สามารถเปิดกล้องได้ กรุณาอนุญาตการเข้าถึงกล้องบนเบราว์เซอร์');
+      } finally {
+        setSwitchingCamera(false);
+      }
+    },
+    []
+  );
+
+  // เปิดกล้องอัตโนมัติทันทีเมื่อเข้าโหมด "เสียงและวิดีโอ" และปิดเมื่อออกจากโหมดนี้หรือเข้าหน้าพรีวิว
+  useEffect(() => {
+    if (mode === 'video' && !pendingMedia) {
+      startCameraPreview(facingMode);
+    } else if (!isRecording) {
+      stopAllMediaStreams();
+    }
+  }, [mode, pendingMedia, facingMode, isRecording, startCameraPreview, stopAllMediaStreams]);
+
+  // สลับกล้องหน้า-หลัง (ใช้ได้ทั้งก่อนอัดและขณะกำลังอัดวิดีโออยู่)
+  const handleToggleCamera = () => {
+    if (switchingCamera) return;
+    setFacingMode((prev) => (prev === 'environment' ? 'user' : 'environment'));
+  };
+
   // คืนทรัพยากรกล้อง ไมโครโฟน และ URL พรีวิวเมื่อออกจากหน้าเว็บ
   useEffect(() => {
     return () => {
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((track) => track.stop());
-      }
+      stopAllMediaStreams();
       if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
         audioContextRef.current.close().catch(() => {});
       }
     };
-  }, []);
+  }, [stopAllMediaStreams]);
 
   useEffect(() => {
     return () => {
@@ -348,62 +450,144 @@ function PracticeContent() {
   const handleStartStopRecord = async () => {
     if (!isRecording) {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: true,
-          video: mode === 'video',
-        });
-        streamRef.current = stream;
-
-        if (videoRef.current && mode === 'video') {
-          videoRef.current.srcObject = stream;
-          videoRef.current.play().catch(() => {});
-        }
-
         const currentRecordMode = mode === 'video' ? 'video' : 'audio';
-        const mimeType =
-          currentRecordMode === 'video'
-            ? 'video/webm;codecs=vp8,opus'
-            : 'audio/webm;codecs=opus';
-        const mediaRecorder = new MediaRecorder(stream, {
-          mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined,
-        });
 
-        mediaRecorderRef.current = mediaRecorder;
-        recordedChunksRef.current = [];
-        recordingStartTimeRef.current = Date.now();
-
-        mediaRecorder.ondataavailable = (event) => {
-          if (event.data && event.data.size > 0) {
-            recordedChunksRef.current.push(event.data);
-          }
-        };
-
-        mediaRecorder.onstop = () => {
-          if (streamRef.current) {
-            streamRef.current.getTracks().forEach((track) => track.stop());
+        if (currentRecordMode === 'video') {
+          // ตรวจสอบว่ากล้องเปิดอยู่แล้วหรือยัง ถ้ายังให้เปิดก่อน
+          if (!streamRef.current || !cameraReady) {
+            await startCameraPreview(facingModeRef.current);
           }
 
-          const elapsedSec = Math.max(
-            1,
-            Math.round((Date.now() - recordingStartTimeRef.current) / 1000)
-          );
-          const blob = new Blob(recordedChunksRef.current, {
-            type: currentRecordMode === 'video' ? 'video/webm' : 'audio/webm',
+          const audioOnlyStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
           });
-          const previewUrl = URL.createObjectURL(blob);
+          audioStreamRef.current = audioOnlyStream;
 
-          setPendingMedia({
-            blob,
-            mediaType: currentRecordMode,
-            previewUrl,
-            durationSeconds: elapsedSec,
-            sourceMode: currentRecordMode,
+          // ใช้ Canvas เป็นตัวกลางรวมเฟรมภาพจาก <video> เพื่อสลับกล้องหน้า-หลังระหว่างอัดได้ต่อเนื่องโดยไม่ตัดคลิป
+          const videoEl = videoRef.current;
+          if (!videoEl) throw new Error('ไม่พบหน้าจอแสดงผลกล้อง');
+
+          const canvas = document.createElement('canvas');
+          canvas.width = videoEl.videoWidth || 1280;
+          canvas.height = videoEl.videoHeight || 720;
+          canvasRef.current = canvas;
+          const ctx = canvas.getContext('2d');
+
+          const drawFrame = () => {
+            if (videoRef.current && ctx && videoRef.current.readyState >= 2) {
+              const vw = videoRef.current.videoWidth || canvas.width;
+              const vh = videoRef.current.videoHeight || canvas.height;
+              if (canvas.width !== vw || canvas.height !== vh) {
+                canvas.width = vw;
+                canvas.height = vh;
+              }
+
+              ctx.save();
+              if (facingModeRef.current === 'user') {
+                ctx.translate(canvas.width, 0);
+                ctx.scale(-1, 1);
+              }
+              ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
+              ctx.restore();
+            }
+            canvasAnimRef.current = requestAnimationFrame(drawFrame);
+          };
+          drawFrame();
+
+          const canvasVideoStream = canvas.captureStream(30);
+          const combinedStream = new MediaStream([
+            ...canvasVideoStream.getVideoTracks(),
+            ...audioOnlyStream.getAudioTracks(),
+          ]);
+
+          const mimeType = 'video/webm;codecs=vp8,opus';
+          const mediaRecorder = new MediaRecorder(combinedStream, {
+            mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined,
           });
-        };
 
-        mediaRecorder.start(1000);
-        setIsRecording(true);
-      } catch (err) {
+          mediaRecorderRef.current = mediaRecorder;
+          recordedChunksRef.current = [];
+          recordingStartTimeRef.current = Date.now();
+
+          mediaRecorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+              recordedChunksRef.current.push(event.data);
+            }
+          };
+
+          mediaRecorder.onstop = () => {
+            canvasVideoStream.getTracks().forEach((t) => t.stop());
+            stopAllMediaStreams();
+
+            const elapsedSec = Math.max(
+              1,
+              Math.round((Date.now() - recordingStartTimeRef.current) / 1000)
+            );
+            const blob = new Blob(recordedChunksRef.current, {
+              type: 'video/webm',
+            });
+            const previewUrl = URL.createObjectURL(blob);
+
+            setPendingMedia({
+              blob,
+              mediaType: 'video',
+              previewUrl,
+              durationSeconds: elapsedSec,
+              sourceMode: 'video',
+            });
+          };
+
+          mediaRecorder.start(1000);
+          setIsRecording(true);
+        } else {
+          // โหมดบันทึกเสียงอย่างเดียว
+          const audioStream = await navigator.mediaDevices.getUserMedia({
+            audio: true,
+            video: false,
+          });
+          audioStreamRef.current = audioStream;
+
+          const mimeType = 'audio/webm;codecs=opus';
+          const mediaRecorder = new MediaRecorder(audioStream, {
+            mimeType: MediaRecorder.isTypeSupported(mimeType) ? mimeType : undefined,
+          });
+
+          mediaRecorderRef.current = mediaRecorder;
+          recordedChunksRef.current = [];
+          recordingStartTimeRef.current = Date.now();
+
+          mediaRecorder.ondataavailable = (event) => {
+            if (event.data && event.data.size > 0) {
+              recordedChunksRef.current.push(event.data);
+            }
+          };
+
+          mediaRecorder.onstop = () => {
+            stopAllMediaStreams();
+
+            const elapsedSec = Math.max(
+              1,
+              Math.round((Date.now() - recordingStartTimeRef.current) / 1000)
+            );
+            const blob = new Blob(recordedChunksRef.current, {
+              type: 'audio/webm',
+            });
+            const previewUrl = URL.createObjectURL(blob);
+
+            setPendingMedia({
+              blob,
+              mediaType: 'audio',
+              previewUrl,
+              durationSeconds: elapsedSec,
+              sourceMode: 'audio',
+            });
+          };
+
+          mediaRecorder.start(1000);
+          setIsRecording(true);
+        }
+      } catch {
         alert('กรุณาอนุญาตการเข้าถึงกล้องและไมโครโฟนบนเบราว์เซอร์เพื่อเริ่มการบันทึก');
       }
     } else {
@@ -699,23 +883,72 @@ function PracticeContent() {
                     </div>
                   )}
 
-                  {/* โหมดเสียงและวิดีโอ */}
+                  {/* โหมดเสียงและวิดีโอ (เปิดกล้องทันทีเพื่อหามุมกล้อง + สลับกล้องหน้า-หลังได้ตลอด) */}
                   {mode === 'video' && (
                     <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800">
                       <video
                         ref={videoRef}
-                        className="w-full h-full object-cover"
+                        className={`w-full h-full object-cover transition-transform ${
+                          facingMode === 'user' ? '-scale-x-100' : ''
+                        }`}
                         muted
                         playsInline
+                        autoPlay
                       />
+
+                      {/* ตัวจับเวลาและสถานะมุมซ้ายบน */}
                       <div
-                        className={`absolute top-3 left-3 font-mono text-xs bg-black/60 px-2.5 py-1 rounded-md ${roleTheme.accentText} font-semibold flex items-center space-x-1.5`}
+                        className={`absolute top-3 left-3 font-mono text-xs bg-black/70 backdrop-blur-sm px-2.5 py-1 rounded-lg ${roleTheme.accentText} font-semibold flex items-center space-x-1.5 border border-white/10`}
                       >
                         <span
-                          className={`w-2 h-2 ${roleTheme.accentBg} rounded-full animate-ping`}
+                          className={`w-2 h-2 ${roleTheme.accentBg} rounded-full ${
+                            isRecording ? 'animate-ping' : ''
+                          }`}
                         />
                         <span>{formatTimer(timer)}</span>
+                        {!isRecording && cameraReady && (
+                          <span className="text-[10px] font-sans text-slate-300 ml-1">
+                            • พร้อมอัด ({facingMode === 'environment' ? 'กล้องหลัง' : 'กล้องหน้า'})
+                          </span>
+                        )}
                       </div>
+
+                      {/* ปุ่มสลับกล้องหน้า-หลัง มุมขวาบน (กดสลับได้ทั้งก่อนและระหว่างกำลังอัด) */}
+                      <button
+                        type="button"
+                        onClick={handleToggleCamera}
+                        disabled={switchingCamera}
+                        title={
+                          facingMode === 'environment'
+                            ? 'สลับเป็นกล้องหน้า'
+                            : 'สลับเป็นกล้องหลัง'
+                        }
+                        className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/70 hover:bg-black/85 active:scale-95 backdrop-blur-sm border border-white/15 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-lg disabled:opacity-60"
+                      >
+                        <SwitchCamera
+                          className={`w-4 h-4 ${roleTheme.accentText} ${
+                            switchingCamera ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>{facingMode === 'environment' ? 'กล้องหลัง' : 'กล้องหน้า'}</span>
+                      </button>
+
+                      {/* แจ้งเตือนกรณีเปิดกล้องไม่ได้ */}
+                      {cameraError && (
+                        <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center space-y-2.5">
+                          <CameraOff className="w-8 h-8 text-rose-400" />
+                          <p className="text-xs text-slate-300 max-w-xs leading-relaxed">
+                            {cameraError}
+                          </p>
+                          <button
+                            type="button"
+                            onClick={() => startCameraPreview(facingMode)}
+                            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white border border-slate-700 transition"
+                          >
+                            ลองเปิดกล้องอีกครั้ง
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 
