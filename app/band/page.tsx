@@ -777,7 +777,7 @@ export default function BandOverviewPage() {
   };
 
   const handleDisbandBand = async () => {
-    if (!bandId || !currentUserId) return;
+    if (!bandId || !currentUserId || !isCreator) return;
     setDisbandingBand(true);
     try {
       const otherMembers = members.filter((m) => m.id !== currentUserId);
@@ -1151,16 +1151,7 @@ export default function BandOverviewPage() {
                   <span>สร้างวงใหม่</span>
                 </button>
 
-                {!isManager ? (
-                  <button
-                    onClick={() => setIsLeaveModalOpen(true)}
-                    className="flex items-center space-x-1.5 px-3 py-1.5 bg-red-950/70 hover:bg-red-900/90 border border-red-800/80 rounded-xl text-xs text-red-300 font-medium transition active:scale-95 shadow-sm"
-                    title="ออกจากสังกัดวงดนตรีปัจจุบัน"
-                  >
-                    <LogOut className="w-3.5 h-3.5 text-red-400" />
-                    <span>ออกจากวง</span>
-                  </button>
-                ) : (
+                {isCreator ? (
                   <button
                     onClick={() => {
                       setDisbandConfirmText('');
@@ -1171,6 +1162,15 @@ export default function BandOverviewPage() {
                   >
                     <Trash2 className="w-3.5 h-3.5 text-red-400" />
                     <span>ยุบวง</span>
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => setIsLeaveModalOpen(true)}
+                    className="flex items-center space-x-1.5 px-3 py-1.5 bg-red-950/70 hover:bg-red-900/90 border border-red-800/80 rounded-xl text-xs text-red-300 font-medium transition active:scale-95 shadow-sm"
+                    title="ออกจากสังกัดวงดนตรีปัจจุบัน"
+                  >
+                    <LogOut className="w-3.5 h-3.5 text-red-400" />
+                    <span>ออกจากวง</span>
                   </button>
                 )}
               </div>
@@ -2107,7 +2107,7 @@ export default function BandOverviewPage() {
       )}
 
       {/* หน้าต่างยืนยันยุบวงดนตรี */}
-      {isDisbandModalOpen && (
+      {isDisbandModalOpen && isCreator && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-red-900/70 rounded-3xl p-6 shadow-2xl space-y-4">
             <div className="flex items-center space-x-3">
