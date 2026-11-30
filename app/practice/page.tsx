@@ -69,6 +69,7 @@ function PracticeContent() {
   // ชุดสีตามบทบาท: ผู้จัดการวง (แดงกุหลาบ) vs สมาชิกวง (ฟ้าสดใส)
   const roleTheme = isManager
     ? {
+        primaryBtn: 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm',
         recordBtn: 'bg-rose-600 hover:bg-rose-500 text-white shadow-sm',
         recordRing: 'bg-rose-700 ring-4 ring-rose-500/50 shadow-sm',
         waveActive: 'bg-rose-500',
@@ -80,6 +81,7 @@ function PracticeContent() {
         spinner: 'text-rose-500',
       }
     : {
+        primaryBtn: 'bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold shadow-sm',
         recordBtn: 'bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold shadow-sm',
         recordRing: 'bg-sky-600 ring-4 ring-sky-400/50 shadow-sm',
         waveActive: 'bg-sky-400',
