@@ -398,10 +398,6 @@ export default function LandingAuthPage() {
                 AXON
               </span>
             </div>
-            <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full bg-[#181B26]/80 backdrop-blur-md border border-[#262B3D] text-[11px] text-slate-300">
-              <Headphones className="w-3.5 h-3.5 text-[#FF2E63]" />
-              <span>ระบบห้องซ้อมอัจฉริยะ</span>
-            </div>
           </div>
 
           {/* ข้อความแนะนำแพลตฟอร์ม */}

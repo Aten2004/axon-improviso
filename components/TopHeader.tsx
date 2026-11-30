@@ -22,6 +22,8 @@ import {
   Check,
   X,
   Loader2,
+  Sliders,
+  Sparkles,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -71,6 +73,9 @@ const formatCompactRole = (isManager: boolean, instrument?: string | null) => {
   return hasRealInst ? shortInst : 'นักดนตรี';
 };
 
+const isActionableManagerInvite = (type?: string) =>
+  type === 'manager_invite_co' || type === 'manager_invite_transfer';
+
 export default function TopHeader() {
   const pathname = usePathname();
   const router = useRouter();
@@ -85,7 +90,9 @@ export default function TopHeader() {
   const [respondingNotifId, setRespondingNotifId] = useState<string | null>(null);
   const notifRef = useRef<HTMLDivElement>(null);
 
-  const unreadCount = notifications.filter((n) => !n.is_read).length;
+  const unreadCount = notifications.filter(
+    (n) => !n.is_read || isActionableManagerInvite(n.type)
+  ).length;
 
   useEffect(() => {
     let isMounted = true;
@@ -137,15 +144,19 @@ export default function TopHeader() {
     };
   }, []);
 
-  // ปิดกล่องแจ้งเตือนเมื่อคลิกข้างนอก (สำหรับหน้าจอ Desktop)
+  // ปิดกล่องแจ้งเตือนเมื่อคลิกข้างนอก
   useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
+    const handleClickOutside = (e: MouseEvent | TouchEvent) => {
       if (notifRef.current && !notifRef.current.contains(e.target as Node)) {
         setIsNotifOpen(false);
       }
     };
     document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+    document.addEventListener('touchstart', handleClickOutside);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('touchstart', handleClickOutside);
+    };
   }, []);
 
   const markAsRead = async (notifId: string) => {
@@ -156,15 +167,9 @@ export default function TopHeader() {
   };
 
   const markAllAsRead = async () => {
-    if (!currentUserId || unreadCount === 0) return;
-    // ข้ามแจ้งเตือนคำเชิญเป็นผู้จัดการที่ยังไม่ได้กดยืนยันหรือปฏิเสธ
+    if (!currentUserId) return;
     const normalUnreadIds = notifications
-      .filter(
-        (n) =>
-          !n.is_read &&
-          n.type !== 'manager_invite_co' &&
-          n.type !== 'manager_invite_transfer'
-      )
+      .filter((n) => !n.is_read && !isActionableManagerInvite(n.type))
       .map((n) => n.id);
 
     if (normalUnreadIds.length === 0) return;
@@ -178,7 +183,7 @@ export default function TopHeader() {
       .in('id', normalUnreadIds);
   };
 
-  // ตอบรับหรือปฏิเสธคำเชิญเป็นผู้จัดการวงในหน้าต่างแจ้งเตือนทันที
+  // ตอบรับหรือปฏิเสธคำเชิญเป็นผู้จัดการวงผ่าน RPC บน Supabase
   const handleRespondManagerInvite = async (
     notif: NotificationItem,
     decision: 'accept' | 'decline'
@@ -187,118 +192,24 @@ export default function TopHeader() {
     setRespondingNotifId(notif.id);
 
     try {
-      const { data: bandInfo } = await supabase
-        .from('bands')
-        .select('name')
-        .eq('id', notif.band_id)
-        .maybeSingle();
-      const targetBandName = bandInfo?.name || 'วงดนตรี';
+      const { error } = await supabase.rpc('respond_manager_invite', {
+        p_notif_id: notif.id,
+        p_decision: decision,
+      });
 
-      // ค้นหาผู้จัดการวงปัจจุบันทั้งหมดในวงนั้น
-      const { data: currentManagers } = await supabase
-        .from('band_members')
-        .select('user_id')
-        .eq('band_id', notif.band_id)
-        .eq('role', 'manager');
+      if (error) throw error;
 
-      const managerIds = (currentManagers || [])
-        .map((m: any) => m.user_id)
-        .filter((id: string) => id !== currentUserId);
+      const nextType =
+        decision === 'accept' ? 'manager_invite_accepted' : 'manager_invite_declined';
+
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.id === notif.id ? { ...n, is_read: true, type: nextType } : n
+        )
+      );
 
       if (decision === 'accept') {
-        // 1. แต่งตั้งผู้ใช้ปัจจุบันเป็นผู้จัดการในตาราง band_members
-        await supabase
-          .from('band_members')
-          .update({ role: 'manager' })
-          .eq('band_id', notif.band_id)
-          .eq('user_id', currentUserId);
-
-        // 2. อัปเดต profiles ของผู้ใช้ปัจจุบันหากกำลังใช้งานวงนี้อยู่
-        await supabase
-          .from('profiles')
-          .update({ role: 'Band Manager' })
-          .eq('id', currentUserId)
-          .eq('band_id', notif.band_id);
-
-        // 3. หากเป็นการโอนสิทธิ์ผู้จัดการ (Transfer) ให้ลดสถานะผู้จัดการคนเดิมกลับเป็นสมาชิกทั่วไป
-        if (notif.type === 'manager_invite_transfer' && managerIds.length > 0) {
-          await supabase
-            .from('band_members')
-            .update({ role: 'member' })
-            .eq('band_id', notif.band_id)
-            .in('user_id', managerIds);
-
-          await supabase
-            .from('profiles')
-            .update({ role: 'Band Member' })
-            .in('id', managerIds)
-            .eq('band_id', notif.band_id);
-        }
-
-        // 4. อัปเดตสถานะแจ้งเตือนนี้ว่ายืนยันแล้ว
-        await supabase
-          .from('notifications')
-          .update({
-            is_read: true,
-            type: 'manager_invite_accepted',
-          })
-          .eq('id', notif.id);
-
-        // 5. แจ้งเตือนกลับไปยังผู้จัดการเดิม
-        if (managerIds.length > 0) {
-          await supabase.from('notifications').insert(
-            managerIds.map((mgrId: string) => ({
-              band_id: notif.band_id,
-              recipient_user_id: mgrId,
-              target_role: 'manager',
-              type: 'info',
-              title: 'ตอบรับตำแหน่งผู้จัดการวง',
-              message:
-                notif.type === 'manager_invite_transfer'
-                  ? `${userName || 'สมาชิก'} ยืนยันรับโอนสิทธิ์เป็นผู้จัดการวง "${targetBandName}" เรียบร้อยแล้ว`
-                  : `${userName || 'สมาชิก'} ยืนยันรับตำแหน่งผู้จัดการร่วมของวง "${targetBandName}" แล้ว`,
-            }))
-          );
-        }
-
-        setNotifications((prev) =>
-          prev.map((n) =>
-            n.id === notif.id
-              ? { ...n, is_read: true, type: 'manager_invite_accepted' }
-              : n
-          )
-        );
         window.location.reload();
-      } else {
-        // กรณีปฏิเสธตำแหน่ง
-        await supabase
-          .from('notifications')
-          .update({
-            is_read: true,
-            type: 'manager_invite_declined',
-          })
-          .eq('id', notif.id);
-
-        if (managerIds.length > 0) {
-          await supabase.from('notifications').insert(
-            managerIds.map((mgrId: string) => ({
-              band_id: notif.band_id,
-              recipient_user_id: mgrId,
-              target_role: 'manager',
-              type: 'info',
-              title: 'ปฏิเสธตำแหน่งผู้จัดการวง',
-              message: `${userName || 'สมาชิก'} ได้ปฏิเสธคำเชิญเป็นผู้จัดการวง "${targetBandName}"`,
-            }))
-          );
-        }
-
-        setNotifications((prev) =>
-          prev.map((n) =>
-            n.id === notif.id
-              ? { ...n, is_read: true, type: 'manager_invite_declined' }
-              : n
-          )
-        );
       }
     } catch (err: any) {
       alert(`ดำเนินการไม่สำเร็จ: ${err.message}`);
@@ -314,6 +225,15 @@ export default function TopHeader() {
       type === 'manager_invite_accepted'
     ) {
       return <Crown className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />;
+    }
+    if (type === 'song_separated') {
+      return <Sliders className="w-4 h-4 text-purple-400 shrink-0 mt-0.5" />;
+    }
+    if (type === 'practice_analyzed') {
+      return <Sparkles className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />;
+    }
+    if (type === 'analysis_failed') {
+      return <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />;
     }
     if (type === 'member_left' || type === 'member_kicked' || type === 'manager_invite_declined') {
       return <UserMinus className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />;
@@ -359,9 +279,9 @@ export default function TopHeader() {
       <header className="w-full bg-[#080c18]/90 backdrop-blur-2xl border-b border-slate-800/80 sticky top-0 z-30 transition-all">
         <div className={`h-[1.5px] w-full bg-gradient-to-r ${roleStyles.headerBorderGlow}`} />
 
-        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between">
+        <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-14 sm:h-16 flex items-center justify-between gap-2">
           {/* ฝั่งซ้าย: โลโก้ */}
-          <div className="flex items-center space-x-2.5">
+          <div className="flex items-center space-x-2.5 shrink-0">
             <Link href="/practice" className="flex items-center space-x-2.5 group">
               <div className="relative w-8 h-8 rounded-xl bg-gradient-to-br from-slate-800 to-[#101422] p-1 border border-slate-700/70 shadow-inner group-hover:border-slate-500 transition">
                 <Image
@@ -393,7 +313,7 @@ export default function TopHeader() {
             </Link>
           </div>
 
-          {/* กึ่งกลาง: เมนูนำทาง (สำหรับคอมพิวเตอร์และแท็บเล็ตแนวนอน) */}
+          {/* กึ่งกลาง: เมนูนำทาง */}
           <nav className="hidden md:flex items-center space-x-1 bg-slate-900/90 p-1 rounded-2xl border border-slate-800 shadow-inner">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -417,12 +337,12 @@ export default function TopHeader() {
           </nav>
 
           {/* ฝั่งขวา: ชื่อวง, กระดิ่งแจ้งเตือน, แคปซูลผู้ใช้, ปุ่มออก */}
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 shrink-0">
             {bandName && (
-              <div className="hidden md:flex items-center space-x-1.5 bg-[#101524] border border-slate-800/90 px-3 py-1 rounded-xl text-xs">
+              <div className="hidden lg:flex items-center space-x-1.5 bg-[#101524] border border-slate-800/90 px-3 py-1 rounded-xl text-xs">
                 <Radio className={`w-3 h-3 ${roleStyles.accentText}`} />
                 <span className="text-slate-400">วง:</span>
-                <span className="text-slate-200 font-semibold max-w-[130px] truncate">
+                <span className="text-slate-200 font-semibold max-w-[120px] truncate">
                   {bandName}
                 </span>
               </div>
@@ -433,7 +353,11 @@ export default function TopHeader() {
               <button
                 type="button"
                 onClick={() => setIsNotifOpen((prev) => !prev)}
-                className="relative p-2 text-slate-300 hover:text-white hover:bg-slate-800/70 rounded-full border border-slate-800/80 transition"
+                className={`relative p-2 rounded-full border transition ${
+                  isNotifOpen
+                    ? 'bg-slate-800 text-white border-slate-700'
+                    : 'text-slate-300 hover:text-white hover:bg-slate-800/70 border-slate-800/80'
+                }`}
                 title="การแจ้งเตือน"
               >
                 <Bell className="w-4 h-4" />
@@ -445,151 +369,159 @@ export default function TopHeader() {
               </button>
 
               {isNotifOpen && (
-                <>
-                  {/* ฉากหลังมืดสำหรับหน้าจอมือถือ */}
-                  <div
-                    onClick={() => setIsNotifOpen(false)}
-                    className="sm:hidden fixed inset-0 bg-black/75 backdrop-blur-sm z-40"
-                  />
-
-                  {/* หน้าต่างแจ้งเตือน: Pop-up กึ่งกลางจอบนมือถือ / Dropdown ชิดขวาบนคอมพิวเตอร์ */}
-                  <div className="fixed inset-x-3 top-16 sm:inset-auto sm:right-0 sm:top-auto sm:mt-2 w-auto sm:w-96 rounded-3xl sm:rounded-2xl bg-[#0f1422] border border-slate-700/80 shadow-2xl overflow-hidden z-50">
-                    <div className="flex items-center justify-between px-4 py-3.5 border-b border-slate-800 bg-[#0b101d]">
-                      <div className="flex items-center space-x-2">
-                        <Bell className={`w-4 h-4 ${roleStyles.accentText}`} />
-                        <span className="text-xs sm:text-sm font-bold text-white">การแจ้งเตือน</span>
-                        {unreadCount > 0 && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-rose-950 text-rose-300 border border-rose-800 font-semibold">
-                            ใหม่ {unreadCount}
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center space-x-2">
-                        {unreadCount > 0 && (
-                          <button
-                            type="button"
-                            onClick={markAllAsRead}
-                            className="text-[11px] text-slate-400 hover:text-white flex items-center space-x-1 transition"
-                          >
-                            <CheckCheck className="w-3.5 h-3.5" />
-                            <span>อ่านทั้งหมด</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => setIsNotifOpen(false)}
-                          className="sm:hidden p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800"
-                          title="ปิดหน้าต่างแจ้งเตือน"
-                        >
-                          <X className="w-4 h-4" />
-                        </button>
-                      </div>
-                    </div>
-
-                    <div className="max-h-[70vh] sm:max-h-96 overflow-y-auto divide-y divide-slate-800/70">
-                      {notifications.length === 0 ? (
-                        <div className="p-8 text-center text-xs text-slate-500">
-                          ยังไม่มีการแจ้งเตือนในขณะนี้
-                        </div>
-                      ) : (
-                        notifications.map((n) => {
-                          const isPendingManagerInvite =
-                            !n.is_read &&
-                            (n.type === 'manager_invite_co' ||
-                              n.type === 'manager_invite_transfer');
-
-                          return (
-                            <div
-                              key={n.id}
-                              onClick={() => {
-                                if (!isPendingManagerInvite && !n.is_read) {
-                                  markAsRead(n.id);
-                                }
-                              }}
-                              className={`w-full text-left px-4 py-3.5 flex items-start space-x-3 transition ${
-                                isPendingManagerInvite ? '' : 'cursor-pointer hover:bg-slate-800/40'
-                              } ${!n.is_read ? 'bg-slate-900/70' : 'opacity-75'}`}
-                            >
-                              {getNotifIcon(n.type)}
-                              <div className="flex-1 min-w-0">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="text-xs font-semibold text-white truncate">
-                                    {n.title}
-                                  </span>
-                                  {!n.is_read && (
-                                    <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed break-words">
-                                  {n.message}
-                                </p>
-
-                                {/* ปุ่มยืนยัน / ปฏิเสธ ตำแหน่งผู้จัดการวง */}
-                                {isPendingManagerInvite && (
-                                  <div className="flex items-center space-x-2 mt-2.5">
-                                    <button
-                                      type="button"
-                                      disabled={respondingNotifId === n.id}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleRespondManagerInvite(n, 'accept');
-                                      }}
-                                      className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center space-x-1 transition shadow-sm"
-                                    >
-                                      {respondingNotifId === n.id ? (
-                                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                                      ) : (
-                                        <Check className="w-3.5 h-3.5" />
-                                      )}
-                                      <span>ยืนยัน</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      disabled={respondingNotifId === n.id}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleRespondManagerInvite(n, 'decline');
-                                      }}
-                                      className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-800 hover:bg-red-950/80 border border-slate-700 hover:border-red-800 text-slate-200 hover:text-red-300 text-[11px] font-semibold flex items-center justify-center space-x-1 transition"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                      <span>ปฏิเสธ</span>
-                                    </button>
-                                  </div>
-                                )}
-
-                                {n.type === 'manager_invite_accepted' && (
-                                  <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
-                                    ยืนยันรับตำแหน่งผู้จัดการวงแล้ว
-                                  </span>
-                                )}
-
-                                {n.type === 'manager_invite_declined' && (
-                                  <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400">
-                                    ปฏิเสธคำเชิญแล้ว
-                                  </span>
-                                )}
-
-                                <span className="text-[10px] text-slate-500 font-mono mt-1.5 block">
-                                  {new Date(n.created_at).toLocaleString('th-TH', {
-                                    day: '2-digit',
-                                    month: '2-digit',
-                                    hour: '2-digit',
-                                    minute: '2-digit',
-                                  })}
-                                </span>
-                              </div>
-                            </div>
-                          );
-                        })
+                <div className="fixed inset-x-3 top-[60px] sm:inset-auto sm:top-full sm:mt-2.5 sm:right-0 w-auto sm:w-[400px] max-w-[calc(100vw-1.5rem)] rounded-2xl bg-[#111625]/98 backdrop-blur-2xl border border-slate-700/80 shadow-[0_16px_48px_rgba(0,0,0,0.75)] overflow-hidden z-50 origin-top-right">
+                  {/* หัวกล่องแจ้งเตือน */}
+                  <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/90 bg-[#0c111e]">
+                    <div className="flex items-center space-x-2">
+                      <span className="text-sm font-bold text-white">การแจ้งเตือน</span>
+                      {unreadCount > 0 && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800/80 font-semibold">
+                          {unreadCount}
+                        </span>
                       )}
                     </div>
+                    <div className="flex items-center space-x-2">
+                      {notifications.some(
+                        (n) => !n.is_read && !isActionableManagerInvite(n.type)
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={markAllAsRead}
+                          className="text-[11px] text-slate-400 hover:text-white flex items-center space-x-1 px-2 py-1 rounded-lg hover:bg-slate-800/70 transition"
+                        >
+                          <CheckCheck className="w-3.5 h-3.5" />
+                          <span>อ่านทั้งหมด</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setIsNotifOpen(false)}
+                        className="p-1 rounded-full text-slate-400 hover:text-white hover:bg-slate-800 transition"
+                        title="ปิด"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
                   </div>
-                </>
+
+                  {/* รายการแจ้งเตือน */}
+                  <div className="max-h-[72vh] sm:max-h-[480px] overflow-y-auto divide-y divide-slate-800/60">
+                    {notifications.length === 0 ? (
+                      <div className="py-12 px-6 text-center flex flex-col items-center space-y-2">
+                        <Bell className="w-8 h-8 text-slate-600" />
+                        <p className="text-xs font-medium text-slate-400">
+                          การแจ้งเตือนของคุณจะแสดงที่นี่
+                        </p>
+                      </div>
+                    ) : (
+                      notifications.map((n) => {
+                        const isPendingManagerInvite = isActionableManagerInvite(n.type);
+
+                        return (
+                          <div
+                            key={n.id}
+                            onClick={() => {
+                              if (!isPendingManagerInvite) {
+                                if (!n.is_read) markAsRead(n.id);
+                                if (n.type === 'song_separated') {
+                                  setIsNotifOpen(false);
+                                  router.push('/songs');
+                                } else if (n.type === 'practice_analyzed') {
+                                  setIsNotifOpen(false);
+                                  router.push('/stack');
+                                }
+                              }
+                            }}
+                            className={`w-full text-left px-4 py-3.5 flex items-start space-x-3 transition ${
+                              isPendingManagerInvite
+                                ? 'bg-rose-950/20'
+                                : 'cursor-pointer hover:bg-slate-800/50'
+                            } ${!n.is_read || isPendingManagerInvite ? 'bg-slate-900/65' : 'opacity-75'}`}
+                          >
+                            <div className="w-2 pt-2 shrink-0 flex justify-center">
+                              {(!n.is_read || isPendingManagerInvite) && (
+                                <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />
+                              )}
+                            </div>
+
+                            <div className="w-8 h-8 rounded-full bg-slate-800/90 border border-slate-700/70 flex items-center justify-center shrink-0 mt-0.5">
+                              {getNotifIcon(n.type)}
+                            </div>
+
+                            <div className="flex-1 min-w-0">
+                              <span className="text-xs font-semibold text-white block leading-snug">
+                                {n.title}
+                              </span>
+                              <p className="text-[11px] text-slate-300 mt-0.5 leading-relaxed break-words">
+                                {n.message}
+                              </p>
+
+                              {/* ปุ่มยืนยัน / ปฏิเสธ ตำแหน่งผู้จัดการวง */}
+                              {isPendingManagerInvite && (
+                                <div className="flex items-center space-x-2 mt-2.5">
+                                  <button
+                                    type="button"
+                                    disabled={respondingNotifId === n.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRespondManagerInvite(n, 'accept');
+                                    }}
+                                    className="flex-1 py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:bg-slate-800 text-white text-[11px] font-bold flex items-center justify-center space-x-1 transition shadow-sm"
+                                  >
+                                    {respondingNotifId === n.id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Check className="w-3.5 h-3.5" />
+                                    )}
+                                    <span>ยืนยัน</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={respondingNotifId === n.id}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleRespondManagerInvite(n, 'decline');
+                                    }}
+                                    className="flex-1 py-1.5 px-2.5 rounded-xl bg-slate-800 hover:bg-red-950/80 border border-slate-700 hover:border-red-800 text-slate-200 hover:text-red-300 text-[11px] font-semibold flex items-center justify-center space-x-1 transition"
+                                  >
+                                    <X className="w-3.5 h-3.5" />
+                                    <span>ปฏิเสธ</span>
+                                  </button>
+                                </div>
+                              )}
+
+                              {n.type === 'manager_invite_accepted' && (
+                                <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-emerald-950/80 border border-emerald-800 text-emerald-300 font-semibold">
+                                  ยืนยันรับตำแหน่งผู้จัดการวงแล้ว
+                                </span>
+                              )}
+
+                              {n.type === 'manager_invite_declined' && (
+                                <span className="inline-block mt-1.5 text-[10px] px-2 py-0.5 rounded-md bg-slate-900 border border-slate-700 text-slate-400">
+                                  ปฏิเสธคำเชิญแล้ว
+                                </span>
+                              )}
+
+                              <span className="text-[10px] text-slate-500 mt-1.5 block">
+                                {new Date(n.created_at).toLocaleString('th-TH', {
+                                  day: 'numeric',
+                                  month: 'short',
+                                  year: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                            </div>
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
               )}
             </div>
 
-            {/* แคปซูลผู้ใช้ (ลิงก์ไปหน้าตั้งค่า) */}
+            {/* แคปซูลผู้ใช้ */}
             <Link
               href="/profile"
               className="flex items-center space-x-2 p-1 pl-1.5 pr-2.5 rounded-full bg-[#101524]/90 border border-slate-800 hover:border-slate-700 transition active:scale-95 shadow-sm"
@@ -606,7 +538,7 @@ export default function TopHeader() {
                 )}
               </div>
 
-              <div className="flex flex-col text-left leading-none max-w-[95px] sm:max-w-[130px]">
+              <div className="flex flex-col text-left leading-none max-w-[85px] sm:max-w-[125px]">
                 <span className="text-xs font-semibold text-slate-200 truncate">
                   {userName || 'ผู้ใช้งาน'}
                 </span>

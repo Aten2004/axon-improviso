@@ -38,6 +38,7 @@ interface SeparatedTracks {
   '3_percussive'?: string;
   '4_kick_low'?: string;
   '5_hihat_high'?: string;
+  '6_vocal_mid'?: string;
   '6_vocal_center'?: string;
   '7_backing_side'?: string;
   [key: string]: string | undefined;
@@ -65,7 +66,7 @@ const STEM_META: { key: keyof SeparatedTracks; label: string; desc: string; colo
   { key: '3_percussive', label: '3. กลองและจังหวะรวม', desc: 'เสียงเครื่องกระทบและกลองชุดทั้งหมด', color: 'text-amber-400' },
   { key: '4_kick_low', label: '4. กระเดื่องและย่านความถี่ต่ำ', desc: 'เฉพาะเสียงกระเดื่องและเบสต่ำ (ต่ำกว่า 150 เฮิรตซ์)', color: 'text-orange-400' },
   { key: '5_hihat_high', label: '5. ไฮแฮทและฉาบย่านสูง', desc: 'เฉพาะเสียงฉาบและไฮแฮทย่านสูง (สูงกว่า 3 กิโลเฮิรตซ์)', color: 'text-cyan-400' },
-  { key: '6_vocal_center', label: '6. เสียงร้องและย่านกลาง', desc: 'สัญญาณเสียงตรงกลาง', color: 'text-rose-400' },
+  { key: '6_vocal_mid', label: '6. เสียงร้องและย่านกลาง', desc: 'สัญญาณเสียงตรงกลาง', color: 'text-rose-400' },
   { key: '7_backing_side', label: '7. ดนตรีประกอบด้านข้าง', desc: 'สัญญาณเสียงซ้ายและขวา', color: 'text-purple-400' },
 ];
 
@@ -79,6 +80,46 @@ const formatSecToMMSS = (sec: number) => {
 const formatKeyThai = (rawKey: string) => {
   const norm = normalizeKeyId(rawKey);
   return norm.replace(' Major', ' เมเจอร์').replace(' Minor', ' ไมเนอร์');
+};
+
+// กู้คืนลิงก์แทร็ก 7 ไฟล์จาก Storage อัตโนมัติสำหรับเพลงที่สถานะ separated แล้วแต่คอลัมน์ใน DB ยังว่าง
+const resolveSongTracks = (song: Song): SeparatedTracks | null => {
+  const existing = song.separated_tracks || song.stems;
+  if (existing && Object.keys(existing).length > 0) {
+    return existing;
+  }
+
+  if (song.reference_status === 'separated' && song.reference_audio_url) {
+    let safeName = (song.title || '')
+      .replace(/[^a-zA-Z0-9_\-]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '');
+    if (!safeName) safeName = 'song';
+
+    const songSlug = `${safeName.slice(0, 28)}_${song.id.slice(0, 8)}`;
+    const bandFolder = song.band_id || 'common';
+    const stemKeys = [
+      '1_original',
+      '2_harmonic',
+      '3_percussive',
+      '4_kick_low',
+      '5_hihat_high',
+      '6_vocal_mid',
+      '7_backing_side',
+    ];
+
+    const reconstructed: SeparatedTracks = {};
+    for (const key of stemKeys) {
+      const storagePath = `separated/${bandFolder}/${songSlug}/${songSlug}_${key}.wav`;
+      const { data } = supabase.storage.from('song-references').getPublicUrl(storagePath);
+      if (data?.publicUrl) {
+        reconstructed[key] = data.publicUrl;
+      }
+    }
+    return Object.keys(reconstructed).length > 0 ? reconstructed : null;
+  }
+
+  return null;
 };
 
 export default function SongsPage() {
@@ -679,9 +720,7 @@ export default function SongsPage() {
       s.artist.toLowerCase().includes(searchTerm.toLowerCase())
   );
 
-  const modalTracks = stemModalSong
-    ? stemModalSong.separated_tracks || stemModalSong.stems || null
-    : null;
+  const modalTracks = stemModalSong ? resolveSongTracks(stemModalSong) : null;
 
   return (
     <div className="min-h-screen w-full bg-[#080d1a] text-white flex flex-col pb-24 md:pb-10">
@@ -793,7 +832,7 @@ export default function SongsPage() {
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 mt-5">
             {filteredSongs.map((song) => {
-              const tracksObj = song.separated_tracks || song.stems;
+              const tracksObj = resolveSongTracks(song);
               const hasSeparatedTracks =
                 song.reference_status === 'separated' &&
                 tracksObj &&
@@ -1220,12 +1259,13 @@ export default function SongsPage() {
                 </div>
               </div>
 
-              {/* ตัวเลือกคีย์เพลงแบบ Drop-up ครบ 24 คีย์ */}
+              {/* ตัวเลือกคีย์เพลงแบบ Inline ครบ 24 คีย์ */}
               <div className="bg-[#131826] border border-slate-800 rounded-xl p-3">
                 <KeySelector
                   label="คีย์เพลงอ้างอิง"
                   value={newKey}
                   onChange={(k) => setNewKey(k)}
+                  layout="inline"
                 />
               </div>
 
@@ -1359,6 +1399,7 @@ export default function SongsPage() {
                   label="คีย์เพลงอ้างอิง"
                   value={editKey}
                   onChange={(k) => setEditKey(k)}
+                  layout="inline"
                 />
               </div>
 

@@ -164,10 +164,11 @@ function parseManagerComments(rawNote: string | null | undefined): ManagerCommen
   ];
 }
 
-function formatCommentTimestamp(isoString: string): string {
-  if (!isoString) return 'บันทึกก่อนหน้า';
-  const date = new Date(isoString);
-  if (Number.isNaN(date.getTime())) return 'บันทึกก่อนหน้า';
+function formatCommentTimestamp(isoString: string, fallbackIso?: string): string {
+  const targetIso = isoString || fallbackIso || '';
+  if (!targetIso) return '-';
+  const date = new Date(targetIso);
+  if (Number.isNaN(date.getTime())) return '-';
   const datePart = date.toLocaleDateString('th-TH', {
     day: 'numeric',
     month: 'short',
@@ -229,14 +230,12 @@ function parseHighlightDisplay(
   let raw = item.description || '';
   let frequencyBand = matchedDetail?.frequency_band || '';
 
-  // ดึงแท็ก [ย่านเสียง...] ออกจากต้นข้อความถ้ามี
   const bracketMatch = raw.match(/^\[([^\]]+)\]\s*/);
   if (bracketMatch) {
     if (!frequencyBand) frequencyBand = bracketMatch[1].trim();
     raw = raw.slice(bracketMatch[0].length);
   }
 
-  // ค่าเริ่มต้นกรณียังไม่ได้แท็กย่านเสียง
   if (!frequencyBand) {
     if (item.error_type === 'Key') {
       frequencyBand = 'ย่านเสียงกลาง คอร์ดและทำนอง';
@@ -249,7 +248,6 @@ function parseHighlightDisplay(
     frequencyBand = cleanEnglishLabels(frequencyBand);
   }
 
-  // ลบตัวเลข % ออกจากข้อความที่แสดงบนหน้าเว็บ (เก็บไว้แสดงละเอียดตอนดาวน์โหลดรายงานแทน)
   const cleanText = cleanEnglishLabels(
     raw
       .replace(/\s*\([^)]*%\s*[^)]*\)/g, '')
@@ -306,6 +304,8 @@ function PracticeStackContent() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [deletingSession, setDeletingSession] = useState<PracticeSession | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [deletingComment, setDeletingComment] = useState<ManagerCommentItem | null>(null);
+  const [isDeletingComment, setIsDeletingComment] = useState(false);
   const [reanalyzing, setReanalyzing] = useState(false);
   const [copiedReport, setCopiedReport] = useState(false);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
@@ -348,7 +348,6 @@ function PracticeStackContent() {
     if (urlMemberId) setSelectedMemberId(urlMemberId);
   }, [urlMemberId]);
 
-  // ดึงรหัสผู้ใช้งานปัจจุบัน และรายชื่อสมาชิกวง
   useEffect(() => {
     const initUserAndMembers = async () => {
       const {
@@ -401,7 +400,6 @@ function PracticeStackContent() {
     if (!roleLoading) initUserAndMembers();
   }, [isManager, bandId, urlMemberId, roleLoading]);
 
-  // บันทึกรหัสเพลงล่าสุดที่เปิดดูไว้ในเครื่อง
   const selectSessionAndRemember = useCallback(
     (session: PracticeSession | null) => {
       setSelectedSession(session);
@@ -421,7 +419,6 @@ function PracticeStackContent() {
     [currentUserId, bandId, isManager, selectedMemberId]
   );
 
-  // ดึงรายการคลิปซ้อมที่ผูกกับผู้ใช้และวงปัจจุบัน
   const fetchSessions = useCallback(
     async (keepSelection = true) => {
       if (!keepSelection) setLoading(true);
@@ -452,7 +449,6 @@ function PracticeStackContent() {
         const sessionList: PracticeSession[] = data || [];
         setSessions(sessionList);
 
-        // ดึงชื่อเพลงต้นฉบับที่อ้างอิงมาแสดง
         const songIds = Array.from(
           new Set(sessionList.map((s) => s.song_id).filter(Boolean) as string[])
         );
@@ -586,7 +582,6 @@ function PracticeStackContent() {
     fetchHighlights();
   }, [selectedSession?.id, selectedSession?.status]);
 
-  // รีเซ็ตสถานะตัวเล่นสื่อเมื่อเปลี่ยนรอบซ้อม
   useEffect(() => {
     setManagerNoteInput('');
     setIsPlaying(false);
@@ -605,14 +600,12 @@ function PracticeStackContent() {
     }
   }, [selectedSession?.id]);
 
-  // ซิงก์ความเร็วเล่นกับตัวเล่นสื่อเสมอ
   useEffect(() => {
     if (playerRef.current) {
       playerRef.current.playbackRate = playbackRate;
     }
   }, [playbackRate]);
 
-  // ควบคุมตัวเล่นสื่อ
   const togglePlayPause = async () => {
     const el = playerRef.current;
     if (!el) return;
@@ -718,7 +711,6 @@ function PracticeStackContent() {
 
   const parsedComments = parseManagerComments(selectedSession?.manager_note);
 
-  // สร้างข้อความสรุปจุดแก้ไขทั้งหมดของเพลงที่เลือก
   const buildErrorSummaryText = () => {
     if (!selectedSession) return '';
     const songTitle = selectedSession.title || selectedSession.session_title || 'รอบซ้อม';
@@ -767,7 +759,7 @@ function PracticeStackContent() {
     if (parsedComments.length > 0) {
       lines.push(``, `คำแนะนำจากผู้จัดการวง (${parsedComments.length} รายการ):`);
       parsedComments.forEach((c, idx) => {
-        const timeInfo = c.created_at ? ` (${formatCommentTimestamp(c.created_at)})` : '';
+        const timeInfo = ` (${formatCommentTimestamp(c.created_at, selectedSession.created_at)})`;
         lines.push(`${idx + 1}. ${c.author_name}${timeInfo}: ${c.text}`);
       });
     }
@@ -805,7 +797,6 @@ function PracticeStackContent() {
     await handleCopyErrorSummary();
   };
 
-  // ดาวน์โหลดรายงานแบบละเอียด
   const handleDownloadErrorsCsv = () => {
     if (!selectedSession) return;
     const escapeCsv = (val: unknown) =>
@@ -824,7 +815,7 @@ function PracticeStackContent() {
         ? parsedComments
             .map(
               (c) =>
-                `[${c.author_name}${c.created_at ? ` - ${formatCommentTimestamp(c.created_at)}` : ''}]: ${c.text}`
+                `[${c.author_name} - ${formatCommentTimestamp(c.created_at, selectedSession.created_at)}]: ${c.text}`
             )
             .join(' | ')
         : '';
@@ -936,7 +927,6 @@ function PracticeStackContent() {
     }
   };
 
-  // บันทึกคำแนะนำใหม่โดยเก็บประวัติคอมเมนต์เก่าทั้งหมดไว้ครบถ้วน
   const handleSaveManagerNote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedSession?.id || !managerNoteInput.trim()) return;
@@ -984,12 +974,13 @@ function PracticeStackContent() {
     }
   };
 
-  // ลบคำแนะนำเฉพาะรายการสำหรับผู้จัดการวง
-  const handleDeleteComment = async (commentId: string) => {
-    if (!selectedSession?.id || !isManager) return;
+  // ลบคำแนะนำหลังจากยืนยันใน Custom Modal
+  const handleConfirmDeleteComment = async () => {
+    if (!selectedSession?.id || !isManager || !deletingComment) return;
+    setIsDeletingComment(true);
     try {
       const existingComments = parseManagerComments(selectedSession.manager_note);
-      const remaining = existingComments.filter((c) => c.id !== commentId);
+      const remaining = existingComments.filter((c) => c.id !== deletingComment.id);
       const nextValue = remaining.length > 0 ? JSON.stringify(remaining) : null;
 
       const { error } = await supabase
@@ -1003,13 +994,15 @@ function PracticeStackContent() {
       setSessions((prev) =>
         prev.map((s) => (s.id === selectedSession.id ? { ...s, manager_note: nextValue } : s))
       );
+      setDeletingComment(null);
       showToast('ลบคำแนะนำรายการนี้แล้ว', 'success');
     } catch (err: any) {
       showToast(`ลบคำแนะนำไม่สำเร็จ: ${err.message}`, 'error');
+    } finally {
+      setIsDeletingComment(false);
     }
   };
 
-  // ลบรอบซ้อมได้เฉพาะเจ้าของคลิปหรือผู้จัดการวง
   const handleConfirmDelete = async () => {
     if (!deletingSession) return;
     setIsDeleting(true);
@@ -1034,7 +1027,6 @@ function PracticeStackContent() {
         .eq('id', deletingSession.id);
       if (error) throw error;
 
-      // หากผู้จัดการลบคลิปของสมาชิกหรือคลิปซ้อมรวมวง ให้แจ้งเตือนเจ้าของคลิปหรือสมาชิกในวง
       if (isManager && currentUserId && bandId) {
         const clipTitle = deletingSession.title || deletingSession.session_title || 'รอบซ้อม';
         const isBandClip =
@@ -1089,7 +1081,6 @@ function PracticeStackContent() {
     }
   };
 
-  // กรองรายชื่อคลิปซ้อมตามช่องค้นหา
   const filteredSessions = sessions.filter((s) => {
     if (!searchSessionTerm.trim()) return true;
     const q = searchSessionTerm.toLowerCase();
@@ -1128,12 +1119,12 @@ function PracticeStackContent() {
     effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   return (
-    <div className="min-h-screen w-full bg-[#080d1a] text-white flex flex-col pb-32 md:pb-12">
+    <div className="min-h-screen w-full bg-[#080d1a] text-white flex flex-col pb-32 md:pb-12 overflow-x-hidden">
       <TopHeader />
 
       {toast && (
         <div
-          className="fixed top-5 right-5 z-50 flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold"
+          className="fixed top-5 right-5 z-50 flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold max-w-[calc(100vw-2.5rem)]"
           style={{
             backgroundColor: toast.type === 'success' ? '#062817ee' : '#2a0b12ee',
             borderColor: toast.type === 'success' ? '#10b98188' : '#f43f5e88',
@@ -1145,10 +1136,10 @@ function PracticeStackContent() {
           ) : (
             <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
           )}
-          <span>{toast.message}</span>
+          <span className="truncate">{toast.message}</span>
           <button
             onClick={() => setToast(null)}
-            className="ml-2 text-slate-400 hover:text-white p-0.5 rounded-lg"
+            className="ml-2 text-slate-400 hover:text-white p-0.5 rounded-lg shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -1179,7 +1170,7 @@ function PracticeStackContent() {
             <div className="flex flex-wrap items-center gap-2">
               {isManager && members.length > 0 && (
                 <div className="flex items-center space-x-1.5 bg-slate-900 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs">
-                  <User className="w-3.5 h-3.5 text-rose-400" />
+                  <User className="w-3.5 h-3.5 text-rose-400 shrink-0" />
                   <select
                     value={selectedMemberId}
                     onChange={(e) => {
@@ -1212,10 +1203,10 @@ function PracticeStackContent() {
             </div>
           </div>
 
-          {/* ช่องค้นหาเพลงและรายการเลือกรอบซ้อม */}
+          {/* ช่องค้นหาเพลงและรายการเลือกรอบซ้อม (ป้องกันปุ่มลบเด้งออกขวาบนมือถือ) */}
           {sessions.length > 0 && (
-            <div className="flex flex-col sm:flex-row gap-2">
-              <div className="relative flex-1">
+            <div className="flex flex-col sm:flex-row gap-2 w-full min-w-0">
+              <div className="relative flex-1 min-w-0">
                 <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
                 <input
                   type="text"
@@ -1226,14 +1217,14 @@ function PracticeStackContent() {
                 />
               </div>
 
-              <div className="flex items-center space-x-1.5 bg-[#0f1422] border border-slate-800 rounded-xl pl-3 pr-1.5 py-1 text-xs sm:min-w-[280px]">
+              <div className="flex items-center gap-1.5 bg-[#0f1422] border border-slate-800 rounded-xl pl-3 pr-1.5 py-1 text-xs w-full sm:w-auto sm:min-w-[270px] sm:max-w-[360px] min-w-0">
                 <select
                   value={selectedSession?.id || ''}
                   onChange={(e) => {
                     const found = sessions.find((s) => s.id === e.target.value);
                     if (found) selectSessionAndRemember(found);
                   }}
-                  className="flex-1 bg-transparent text-white font-semibold focus:outline-none cursor-pointer truncate py-1"
+                  className="w-0 flex-1 min-w-0 bg-transparent text-white font-semibold focus:outline-none cursor-pointer truncate py-1"
                 >
                   {filteredSessions.length === 0 ? (
                     <option value="" className="bg-[#0f1422]">
@@ -1257,7 +1248,7 @@ function PracticeStackContent() {
                   <button
                     type="button"
                     onClick={() => setDeletingSession(selectedSession)}
-                    className="p-1.5 text-slate-500 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition shrink-0"
+                    className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-slate-800 rounded-lg transition shrink-0"
                     title="ลบรอบซ้อมนี้"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
@@ -1336,7 +1327,6 @@ function PracticeStackContent() {
                   <span>ไม่พบไฟล์เสียงหรือวิดีโอที่บันทึกไว้ในรอบซ้อมนี้</span>
                 </div>
               ) : isVideoMedia(selectedSession) ? (
-                /* โหมดวิดีโอ */
                 <div className="flex flex-col">
                   <div className="relative w-full bg-black flex items-center justify-center max-h-[60vh] overflow-hidden group">
                     <video
@@ -1367,7 +1357,6 @@ function PracticeStackContent() {
                       className="max-h-[60vh] w-full object-contain cursor-pointer"
                     />
 
-                    {/* ปุ่มเล่นกลางจอ */}
                     {!isPlaying && !mediaError && (
                       <button
                         type="button"
@@ -1397,7 +1386,6 @@ function PracticeStackContent() {
                     )}
                   </div>
 
-                  {/* แถบควบคุมใต้จอวิดีโอพร้อมจุดมาร์กเกอร์จุดแก้ไข */}
                   <div className="p-3 sm:p-4 bg-[#0b101d] space-y-2.5">
                     <div
                       className="relative w-full h-2.5 bg-slate-800 rounded-full cursor-pointer group"
@@ -1500,7 +1488,6 @@ function PracticeStackContent() {
                   </div>
                 </div>
               ) : (
-                /* โหมดไฟล์เสียง */
                 <div className="p-4 sm:p-5 bg-gradient-to-r from-[#0f172a] via-[#11192e] to-[#0f172a]">
                   <audio
                     ref={playerRef as React.RefObject<HTMLAudioElement>}
@@ -1843,7 +1830,6 @@ function PracticeStackContent() {
                             </span>
                           </div>
 
-                          {/* ป้ายแสดงย่านเสียงที่ระบบกำลังวิเคราะห์ */}
                           <div className="inline-flex items-center space-x-1 text-[10px] text-cyan-300 bg-cyan-950/50 border border-cyan-800/60 px-2 py-0.5 rounded-md">
                             <Radio className="w-3 h-3 shrink-0" />
                             <span>{parsed.frequencyBand}</span>
@@ -1991,7 +1977,7 @@ function PracticeStackContent() {
               </div>
             </div>
 
-            {/* 6. คำแนะนำจากผู้จัดการวง (แสดงรายการทั้งหมดเรียงจากใหม่ไปเก่า พร้อมชื่อผู้ตรวจและวันเวลา) */}
+            {/* 6. คำแนะนำจากผู้จัดการวง */}
             <div className="bg-[#0f1422] border border-amber-900/50 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex items-center justify-between">
                 <div className="flex items-center space-x-2">
@@ -2020,7 +2006,7 @@ function PracticeStackContent() {
                           : 'bg-slate-900/90 border-slate-800'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center space-x-2 min-w-0">
                           <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-950/80 border border-amber-800/70 text-[11px] font-semibold text-amber-300 shrink-0">
                             <Crown className="w-3 h-3 text-amber-400" />
@@ -2035,17 +2021,22 @@ function PracticeStackContent() {
 
                         <div className="flex items-center space-x-2 shrink-0">
                           <span className="text-[10px] text-slate-400 flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-slate-500" />
-                            <span>{formatCommentTimestamp(comment.created_at)}</span>
+                            <Clock className="w-3 h-3 text-slate-500 shrink-0" />
+                            <span>
+                              {formatCommentTimestamp(
+                                comment.created_at,
+                                selectedSession.created_at
+                              )}
+                            </span>
                           </span>
                           {isManager && (
                             <button
                               type="button"
-                              onClick={() => handleDeleteComment(comment.id)}
+                              onClick={() => setDeletingComment(comment)}
                               className="p-1 text-slate-500 hover:text-rose-400 rounded-md hover:bg-slate-800 transition"
                               title="ลบคำแนะนำรายการนี้"
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           )}
                         </div>
@@ -2135,6 +2126,51 @@ function PracticeStackContent() {
                   <Trash2 className="w-3.5 h-3.5" />
                 )}
                 <span>{isDeleting ? 'กำลังลบ...' : 'ยืนยันลบ'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Custom Modal สีเข้มยืนยันการลบคำแนะนำ */}
+      {deletingComment && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#0f1422] border border-slate-800 rounded-3xl p-6 shadow-2xl text-center space-y-4">
+            <div className="w-14 h-14 rounded-2xl bg-amber-950/80 border border-amber-800 text-amber-400 flex items-center justify-center mx-auto">
+              <Trash2 className="w-7 h-7" />
+            </div>
+            <div className="space-y-2">
+              <h3 className="text-base font-bold text-white">ยืนยันการลบคำแนะนำ</h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                คุณต้องการลบคำแนะนำของ{' '}
+                <span className="text-amber-300 font-semibold">{deletingComment.author_name}</span>{' '}
+                ออกจากรายการใช่หรือไม่?
+              </p>
+              <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 text-[11px] text-slate-300 line-clamp-3 text-left break-words">
+                &quot;{deletingComment.text}&quot;
+              </div>
+            </div>
+            <div className="flex items-center space-x-2.5 pt-2">
+              <button
+                type="button"
+                disabled={isDeletingComment}
+                onClick={() => setDeletingComment(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                disabled={isDeletingComment}
+                onClick={handleConfirmDeleteComment}
+                className="flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 text-white text-xs font-semibold transition flex items-center justify-center space-x-1.5"
+              >
+                {isDeletingComment ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>{isDeletingComment ? 'กำลังลบ...' : 'ยืนยันลบ'}</span>
               </button>
             </div>
           </div>

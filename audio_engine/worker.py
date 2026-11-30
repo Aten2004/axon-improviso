@@ -114,7 +114,7 @@ def format_mmss(seconds: float) -> str:
 def convert_to_standard_wav(input_path: str, sample_rate: int = TARGET_SR) -> str:
     """
     แปลงไฟล์เสียง/วิดีโอทุกนามสกุล (.mp4, .m4a, .mov, .webm, .3gp, .mp3, .ogg, .wav ที่ไม่ใช่ PCM)
-    ให้เป็น Standard Stereo PCM WAV 16-bit ด้วย imageio-ffmpeg เพื่อป้องกัน Error 'Format not recognised'
+    ให้เป็น Standard Stereo PCM WAV 16-bit ด้วย imageio-ffmpeg พร้อมบังคับ UTF-8 ป้องกัน UnicodeDecodeError บน Windows
     """
     fd, out_wav_path = tempfile.mkstemp(suffix=".wav")
     os.close(fd)
@@ -131,7 +131,13 @@ def convert_to_standard_wav(input_path: str, sample_rate: int = TARGET_SR) -> st
         out_wav_path,
     ]
 
-    result = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    result = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        encoding="utf-8",
+        errors="replace",
+    )
     if result.returncode != 0:
         if os.path.exists(out_wav_path):
             try:
@@ -371,7 +377,65 @@ def detect_key_multi_stem(stems: dict, source_type: str = "rehearsal", temp_file
 
 
 # ==============================================================================
-# 4. กระบวนการแยกเสียงเพลงต้นฉบับ (Songs Reference Separation + Key Detection)
+# 4. ระบบส่งแจ้งเตือนเข้าตาราง notifications
+# ==============================================================================
+def send_notification(
+    recipient_user_id: str | None,
+    title: str,
+    message: str,
+    notif_type: str = "info",
+    band_id: str | None = None,
+    target_role: str = "all",
+):
+    if not recipient_user_id:
+        return
+    try:
+        supabase.table("notifications").insert({
+            "band_id": band_id,
+            "recipient_user_id": recipient_user_id,
+            "target_role": target_role,
+            "type": notif_type,
+            "title": title,
+            "message": message,
+            "is_read": False,
+        }).execute()
+    except Exception as err:
+        print(f"⚠️ ส่งแจ้งเตือนไม่สำเร็จ: {err}")
+
+
+def notify_band_or_creator(
+    band_id: str | None,
+    creator_id: str | None,
+    title: str,
+    message: str,
+    notif_type: str,
+):
+    recipients = set()
+    if creator_id:
+        recipients.add(creator_id)
+
+    if band_id:
+        try:
+            res = supabase.table("band_members").select("user_id").eq("band_id", band_id).execute()
+            for row in (res.data or []):
+                if row.get("user_id"):
+                    recipients.add(row["user_id"])
+        except Exception as err:
+            print(f"⚠️ ดึงรายชื่อสมาชิกวงสำหรับแจ้งเตือนไม่สำเร็จ: {err}")
+
+    for uid in recipients:
+        send_notification(
+            recipient_user_id=uid,
+            title=title,
+            message=message,
+            notif_type=notif_type,
+            band_id=band_id,
+            target_role="all",
+        )
+
+
+# ==============================================================================
+# 5. กระบวนการแยกเสียงเพลงต้นฉบับ (Songs Reference Separation + Key Detection)
 # ==============================================================================
 def process_song_separation(song: dict):
     song_id = song["id"]
@@ -390,7 +454,7 @@ def process_song_separation(song: dict):
     print(f"📂 โฟลเดอร์ปลายทาง: separated/{band_id}/{song_slug}/")
 
     if not ref_url:
-        mark_song_failed(song_id)
+        mark_song_failed(song_id, song)
         return
 
     temp_path = None
@@ -407,7 +471,7 @@ def process_song_separation(song: dict):
             f"{song_slug}_3_percussive.wav": stems["3_percussive"],
             f"{song_slug}_4_kick_low.wav": stems["4_kick_low"],
             f"{song_slug}_5_hihat_high.wav": stems["5_hihat_high"],
-            f"{song_slug}_6_vocal_center.wav": stems["6_vocal_mid"],
+            f"{song_slug}_6_vocal_mid.wav": stems["6_vocal_mid"],
             f"{song_slug}_7_backing_side.wav": stems["7_backing_side"],
         }
 
@@ -429,7 +493,6 @@ def process_song_separation(song: dict):
             short_key = filename.replace(f"{song_slug}_", "").replace(".wav", "")
             uploaded_urls[short_key] = public_url
 
-        # ✅ แก้บัคคีย์ปรับเอง: ถ้าผู้ใช้กำหนดคีย์เพลงมาแล้ว ห้ามเขียนทับคีย์เดิมของผู้ใช้!
         existing_key = (song.get("key_signature") or "").strip()
         user_already_set_key = bool(existing_key) and existing_key.lower() not in ("auto", "unknown", "รอวิเคราะห์", "-")
 
@@ -452,9 +515,20 @@ def process_song_separation(song: dict):
 
         print(f"🎉 แยกเสียง 7 แทร็กเพลง \"{raw_title}\" สำเร็จ!")
 
+        # ส่งแจ้งเตือนให้สมาชิกในวงและผู้เพิ่มเพลง
+        real_band_id = song.get("band_id")
+        creator_id = song.get("created_by")
+        notify_band_or_creator(
+            band_id=real_band_id,
+            creator_id=creator_id,
+            title="แยกเสียงเพลง 7 แทร็กเสร็จแล้ว",
+            message=f"เพลง \"{raw_title}\" แยกแทร็กเครื่องดนตรีครบ 7 แทร็กเรียบร้อยแล้ว สามารถกดฟังแยกแทร็กในคลังเพลงได้ทันที",
+            notif_type="song_separated",
+        )
+
     except Exception as e:
         print(f"❌ แยกเสียงเพลง \"{raw_title}\" ล้มเหลว: {e}")
-        mark_song_failed(song_id)
+        mark_song_failed(song_id, song)
     finally:
         if temp_path and os.path.exists(temp_path):
             try:
@@ -463,16 +537,26 @@ def process_song_separation(song: dict):
                 pass
 
 
-def mark_song_failed(song_id: str):
+def mark_song_failed(song_id: str, song: dict | None = None):
     FAILED_SONG_IDS.add(song_id)
     try:
         supabase.table("songs").update({"reference_status": "failed"}).eq("id", song_id).execute()
+        if song and song.get("created_by"):
+            raw_title = song.get("title") or "เพลงต้นฉบับ"
+            send_notification(
+                recipient_user_id=song.get("created_by"),
+                title="แยกเสียงเพลงไม่สำเร็จ",
+                message=f"ไม่สามารถแยกเสียง 7 แทร็กของเพลง \"{raw_title}\" ได้ กรุณาตรวจสอบไฟล์เสียงและลองใหม่อีกครั้ง",
+                notif_type="analysis_failed",
+                band_id=song.get("band_id"),
+                target_role="manager",
+            )
     except Exception:
         pass
 
 
 # ==============================================================================
-# 5. โมดูลวิเคราะห์ความแม่นยำและ Smart Highlights (V4.1 Production Pipeline)
+# 6. โมดูลวิเคราะห์ความแม่นยำและ Smart Highlights (V4.1 Production Pipeline)
 # ==============================================================================
 def extract_alignment_features(stems: dict, hop_length: int = HOP_LENGTH) -> dict:
     sr = stems["sr"]
@@ -521,7 +605,6 @@ def identify_dominant_frequency_band(
             return "ย่านเสียงกลาง/คอร์ด-ทำนอง (Harmonic)"
         return "ย่านเสียงกลอง/จังหวะรวม (Percussive)"
 
-    # สำหรับ Tempo และ Precision เทียบว่าย่านต่ำ (Kick <150Hz) หรือย่านสูง (Hi-hat >3kHz) คลาดเคลื่อนเด่นกว่า
     if kick_diff >= hihat_diff * 1.15 and kick_diff >= 0.25:
         return "ย่านเสียงต่ำ/กระเดื่อง-เบส (<150Hz)"
     if hihat_diff >= kick_diff * 1.15 and hihat_diff >= 0.25:
@@ -853,7 +936,6 @@ def analyze_practice_against_reference(
     for ev in top_events:
         t_range = f"{format_mmss(ev['start_sec'])} - {format_mmss(ev['end_sec'])}"
         band_tag = ev["frequency_band"]
-        # ✅ ระบุย่านเสียงชัดเจน และไม่แสดงตัวเลข % บนหน้าเว็บ (เก็บค่า % ละเอียดไว้สำหรับ CSV)
         if ev["reason"] == "dropout":
             desc = f"[{band_tag}] ช่วง {t_range}: สัญญาณเครื่องดนตรี/จังหวะขาดหายไปชั่วขณะ (อาจหยุดเล่นกลางท่อนหรือเข้าท่อนไม่ทัน)"
         elif ev["reason"] == "rush":
@@ -994,7 +1076,7 @@ def process_practice_session(session: dict):
     print(f"🎸 [Practice Analysis] กำลังวิเคราะห์รอบซ้อม: \"{session_title}\" ({session_id[:8]})")
 
     if not media_url:
-        mark_session_failed(session_id, "ไม่พบไฟล์บันทึกการซ้อม")
+        mark_session_failed(session_id, "ไม่พบไฟล์บันทึกการซ้อม", session)
         return
 
     prac_temp = None
@@ -1058,7 +1140,6 @@ def process_practice_session(session: dict):
             ]
             supabase.table("smart_highlights").insert(rows_to_insert).execute()
 
-        # เก็บรายละเอียดเชิงลึก (% ความรุนแรง, ย่านเสียง, ms คลาดเคลื่อน) ไว้ใน warping_path_json เพื่อ Export CSV
         telemetry_json = {
             "detected_key": analysis["detected_key"],
             "reference_key": analysis["reference_key"],
@@ -1102,9 +1183,41 @@ def process_practice_session(session: dict):
             f"Highlights: {len(analysis['highlights'])} จุด"
         )
 
+        # ส่งแจ้งเตือนผลการวิเคราะห์รอบซ้อม
+        owner_id = session.get("user_id")
+        sess_band_id = session.get("band_id")
+        is_band_clip = (
+            session.get("session_scope") == "band"
+            or bool(session.get("is_band_rehearsal"))
+        )
+        hl_count = len(analysis["highlights"])
+        summary_msg = (
+            f"รอบซ้อม \"{session_title}\" วิเคราะห์เสร็จแล้ว • "
+            f"ความแม่นยำ {analysis['accuracy_score']}% | คีย์ {analysis['detected_key']} "
+            f"(พบจุดควรแก้ไข {hl_count} จุด)"
+        )
+
+        if is_band_clip and sess_band_id:
+            notify_band_or_creator(
+                band_id=sess_band_id,
+                creator_id=owner_id,
+                title="วิเคราะห์คลิปซ้อมรวมวงเสร็จแล้ว",
+                message=summary_msg,
+                notif_type="practice_analyzed",
+            )
+        else:
+            send_notification(
+                recipient_user_id=owner_id,
+                title="วิเคราะห์ไฟล์ซ้อมเสร็จแล้ว",
+                message=summary_msg,
+                notif_type="practice_analyzed",
+                band_id=sess_band_id,
+                target_role="member",
+            )
+
     except Exception as e:
         print(f"❌ เกิดข้อผิดพลาดในการวิเคราะห์รอบซ้อม: {e}")
-        mark_session_failed(session_id, str(e))
+        mark_session_failed(session_id, str(e), session)
     finally:
         for p in [prac_temp, ref_temp]:
             if p and os.path.exists(p):
@@ -1114,19 +1227,30 @@ def process_practice_session(session: dict):
                     pass
 
 
-def mark_session_failed(session_id: str, reason: str = ""):
+def mark_session_failed(session_id: str, reason: str = "", session: dict | None = None):
     FAILED_SESSION_IDS.add(session_id)
     try:
         supabase.table("practice_sessions").update({
             "status": "failed",
             "warping_path_json": {"error": reason},
         }).eq("id", session_id).execute()
+
+        if session and session.get("user_id"):
+            session_title = session.get("title") or session.get("session_title") or "รอบซ้อม"
+            send_notification(
+                recipient_user_id=session.get("user_id"),
+                title="วิเคราะห์ไฟล์ซ้อมไม่สำเร็จ",
+                message=f"ไม่สามารถวิเคราะห์รอบซ้อม \"{session_title}\" ได้ ({reason or 'ไฟล์เสียงอาจมีปัญหา'})",
+                notif_type="analysis_failed",
+                band_id=session.get("band_id"),
+                target_role="member",
+            )
     except Exception:
         pass
 
 
 # ==============================================================================
-# 6. FastAPI Server & Background Queue Worker
+# 7. FastAPI Server & Background Queue Worker
 # ==============================================================================
 def background_queue_loop():
     print("🔄 [Background Queue Worker] เริ่มเฝ้าติดตามคิวเพลงและรอบซ้อมจาก Supabase...")

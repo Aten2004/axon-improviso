@@ -27,6 +27,8 @@ import {
   FileText,
   UserCheck,
   ShieldOff,
+  ChevronDown,
+  Search,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -93,6 +95,10 @@ export default function BandOverviewPage() {
   const [currentUserInstrument, setCurrentUserInstrument] = useState<string>('อื่น ๆ (Extra)');
 
   const [members, setMembers] = useState<BandMember[]>([]);
+  const [expandedMemberIds, setExpandedMemberIds] = useState<Record<string, boolean>>({});
+  const [memberSearch, setMemberSearch] = useState('');
+  const [instrumentFilter, setInstrumentFilter] = useState('ALL');
+
   const [userBands, setUserBands] = useState<UserBandItem[]>([]);
   const [switchingBandId, setSwitchingBandId] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -101,6 +107,7 @@ export default function BandOverviewPage() {
   const [managerReport, setManagerReport] = useState('');
   const [latestAnnouncement, setLatestAnnouncement] = useState('ยังไม่มีประกาศจากวงในขณะนี้');
   const [isSent, setIsSent] = useState(false);
+  const [sendingReport, setSendingReport] = useState(false);
 
   // ระบบเข้าร่วมวง
   const [joinCodeInput, setJoinCodeInput] = useState('');
@@ -119,11 +126,11 @@ export default function BandOverviewPage() {
   const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
   const [leavingBand, setLeavingBand] = useState(false);
 
-  // ระบบเตะสมาชิกออก (ยกเลิกการเป็นสมาชิกวง)
+  // ระบบเตะสมาชิกออก
   const [kickTarget, setKickTarget] = useState<BandMember | null>(null);
   const [kickingMember, setKickingMember] = useState(false);
 
-  // ระบบแต่งตั้งผู้จัดการวง (ผู้จัดการร่วม / โอนสิทธิ์)
+  // ระบบแต่งตั้งผู้จัดการวง
   const [promoteTarget, setPromoteTarget] = useState<BandMember | null>(null);
   const [promoteMode, setPromoteMode] = useState<'co' | 'transfer'>('co');
   const [sendingInvite, setSendingInvite] = useState(false);
@@ -132,7 +139,7 @@ export default function BandOverviewPage() {
     text: string;
   } | null>(null);
 
-  // ระบบยกเลิกการเป็นผู้จัดการวง (เมื่อมีผู้จัดการมากกว่า 1 คน)
+  // ระบบยกเลิกการเป็นผู้จัดการวง
   const [demoteTarget, setDemoteTarget] = useState<BandMember | null>(null);
   const [demotingManager, setDemotingManager] = useState(false);
 
@@ -142,6 +149,13 @@ export default function BandOverviewPage() {
   const [disbandingBand, setDisbandingBand] = useState(false);
 
   const managersCount = members.filter((m) => m.role === 'Band Manager').length;
+
+  const toggleMemberExpand = (id: string) => {
+    setExpandedMemberIds((prev) => ({
+      ...prev,
+      [id]: !prev[id],
+    }));
+  };
 
   const roleTheme = isManager
     ? {
@@ -171,7 +185,6 @@ export default function BandOverviewPage() {
         spinner: 'text-sky-400',
       };
 
-  // โหลดข้อมูลผู้ใช้ปัจจุบัน + รายชื่อวงทั้งหมดที่ผู้ใช้อยู่
   const fetchCurrentUserAndBands = useCallback(async () => {
     try {
       const {
@@ -243,20 +256,26 @@ export default function BandOverviewPage() {
     }
   }, [bandId]);
 
-  const fetchBandData = useCallback(async () => {
+const fetchBandData = useCallback(async () => {
     if (!bandId) return;
     try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+
       const { data: bmRows } = await supabase
         .from('band_members')
-        .select('user_id, role, instrument, joined_at')
+        .select('*')
         .eq('band_id', bandId);
 
       const { data: legacyProfiles } = await supabase
         .from('profiles')
-        .select('id, full_name, role, instrument, bio, status, created_at, avatar_url')
+        .select('*')
         .eq('band_id', bandId);
 
       const memberIdSet = new Set<string>();
+      if (user?.id) memberIdSet.add(user.id);
+
       const bmMap = new Map<string, any>();
       (bmRows || []).forEach((r: any) => {
         memberIdSet.add(r.user_id);
@@ -270,7 +289,7 @@ export default function BandOverviewPage() {
       if (allIds.length > 0) {
         const { data: allProfiles, error: profErr } = await supabase
           .from('profiles')
-          .select('id, full_name, role, instrument, bio, status, created_at, avatar_url')
+          .select('*')
           .in('id', allIds);
 
         if (profErr) throw profErr;
@@ -294,9 +313,9 @@ export default function BandOverviewPage() {
             role: roleInThisBand,
             instrument: normalizeInstrumentLabel(rawInst),
             bio: p.bio || '',
-            status: p.status,
-            avatar_url: p.avatar_url,
-            created_at: bm?.joined_at || p.created_at,
+            status: p.status || '',
+            avatar_url: p.avatar_url || null,
+            created_at: bm?.joined_at || bm?.created_at || p.created_at || new Date().toISOString(),
           };
         });
 
@@ -519,20 +538,18 @@ export default function BandOverviewPage() {
     }
   };
 
-  // ส่งคำเชิญแต่งตั้งผู้จัดการวง (ทั้งแบบผู้จัดการร่วม หรือ โอนสิทธิ์)
+  // ส่งคำเชิญแต่งตั้งผู้จัดการวง (ยังไม่เปลี่ยน role จนกว่าสมาชิกคนนั้นจะกดยืนยัน)
   const handleSendManagerInvite = async () => {
     if (!promoteTarget || !bandId || !currentUserId) return;
     setSendingInvite(true);
     setInviteStatusMessage(null);
 
     try {
-      // ตรวจสอบว่ามีคำเชิญที่ยังรอการกดยืนยันอยู่หรือไม่
       const { data: existingInvites } = await supabase
         .from('notifications')
         .select('id')
         .eq('band_id', bandId)
         .eq('recipient_user_id', promoteTarget.id)
-        .eq('is_read', false)
         .in('type', ['manager_invite_co', 'manager_invite_transfer']);
 
       if (existingInvites && existingInvites.length > 0) {
@@ -562,6 +579,7 @@ export default function BandOverviewPage() {
         type: inviteType,
         title: inviteTitle,
         message: inviteMessage,
+        is_read: false,
       });
 
       if (error) throw error;
@@ -584,7 +602,6 @@ export default function BandOverviewPage() {
     }
   };
 
-  // ยกเลิกการเป็นผู้จัดการวง (เมื่อวงมีผู้จัดการมากกว่า 1 คน)
   const handleDemoteManager = async () => {
     if (!demoteTarget || !bandId || managersCount <= 1) return;
     setDemotingManager(true);
@@ -614,7 +631,6 @@ export default function BandOverviewPage() {
         setDemoteTarget(null);
         await fetchBandData();
       } else {
-        // หากกดสละตำแหน่งผู้จัดการของตนเอง ให้รีโหลดหน้าเพื่อสลับเป็นมุมมองสมาชิก
         setDemoteTarget(null);
         window.location.reload();
       }
@@ -783,8 +799,9 @@ export default function BandOverviewPage() {
 
   const handleSendReport = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!managerReport.trim() || !bandId) return;
+    if (!managerReport.trim() || !bandId || sendingReport) return;
 
+    setSendingReport(true);
     try {
       const {
         data: { user },
@@ -805,8 +822,37 @@ export default function BandOverviewPage() {
       setTimeout(() => setIsSent(false), 2500);
     } catch (err: any) {
       alert(`บันทึกประกาศไม่สำเร็จ: ${err.message}`);
+    } finally {
+      setSendingReport(false);
     }
   };
+
+  // รายชื่อตำแหน่งที่มีในวงสำหรับตัวกรอง
+  const availableInstruments = Array.from(
+    new Set(
+      members
+        .map((m) => m.instrument)
+        .filter((inst) => inst && inst !== 'Band Manager' && inst !== 'ไม่ระบุ (ผู้จัดการอย่างเดียว)')
+    )
+  );
+
+  // กรองรายชื่อสมาชิกตามคำค้นหาและตำแหน่ง
+  const filteredMembers = members.filter((m) => {
+    const q = memberSearch.trim().toLowerCase();
+    const roleText = formatRoleAndInstrument(m.role, m.instrument).toLowerCase();
+    const matchesSearch =
+      !q ||
+      m.full_name.toLowerCase().includes(q) ||
+      (m.instrument || '').toLowerCase().includes(q) ||
+      roleText.includes(q);
+
+    const matchesInstrument =
+      instrumentFilter === 'ALL' ||
+      (instrumentFilter === 'MANAGER' && m.role === 'Band Manager') ||
+      m.instrument === instrumentFilter;
+
+    return matchesSearch && matchesInstrument;
+  });
 
   if (roleLoading) {
     return (
@@ -820,7 +866,11 @@ export default function BandOverviewPage() {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#080d1a] text-white flex flex-col pb-24 md:pb-8">
+    <div
+      className={`min-h-screen w-full bg-[#080d1a] text-white flex flex-col ${
+        bandId && isManager ? 'pb-40 md:pb-28' : 'pb-24 md:pb-10'
+      }`}
+    >
       <TopHeader />
 
       <main className="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
@@ -1070,13 +1120,13 @@ export default function BandOverviewPage() {
               </div>
             </div>
 
-            {/* กระดานประกาศเรียลไทม์ */}
+            {/* กระดานประกาศเรียลไทม์ (อยู่ด้านบนเหมือนเดิม) */}
             <div
               className={`border rounded-3xl p-5 mt-6 shadow-sm bg-[#0e1422] ${roleTheme.cardBorder}`}
             >
               <div className="flex items-start space-x-3">
                 <MessageSquare className={`w-5 h-5 shrink-0 mt-0.5 ${roleTheme.boardIcon}`} />
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <div className="flex items-center space-x-2">
                     <h4 className={`text-sm font-bold ${roleTheme.boardHeader}`}>
                       ประกาศล่าสุดจากวง
@@ -1094,213 +1144,282 @@ export default function BandOverviewPage() {
               </div>
             </div>
 
-            {/* รายชื่อสมาชิก */}
-            <div className="mt-8">
-              <div className="flex items-center justify-between mb-4">
-                <h2 className="text-base font-bold text-slate-200 flex items-center space-x-2">
+            {/* รายชื่อสมาชิก (แบบย่อ + ค้นหาชื่อ/ตำแหน่ง + กดขยายแบบ Dropdown) */}
+            <div className="mt-7">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+                <div className="flex items-center space-x-2">
                   <Users className={`w-5 h-5 ${roleTheme.accentText}`} />
-                  <span>สมาชิกในวง ({members.length} คน)</span>
-                </h2>
-                {managersCount > 1 && (
-                  <span className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/80 px-2.5 py-0.5 rounded-full">
-                    ผู้จัดการวงร่วม {managersCount} คน
-                  </span>
-                )}
+                  <h2 className="text-base font-bold text-slate-200">
+                    สมาชิกในวง ({filteredMembers.length}/{members.length} คน)
+                  </h2>
+                  {managersCount > 1 && (
+                    <span className="text-[11px] text-rose-300 bg-rose-950/60 border border-rose-800/80 px-2.5 py-0.5 rounded-full">
+                      ผู้จัดการร่วม {managersCount} คน
+                    </span>
+                  )}
+                </div>
+
+                {/* ช่องค้นหาชื่อและตำแหน่ง + ตัวกรองตำแหน่ง */}
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <div className="relative flex-1 sm:w-56">
+                    <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+                    <input
+                      type="text"
+                      value={memberSearch}
+                      onChange={(e) => setMemberSearch(e.target.value)}
+                      placeholder="ค้นหาชื่อ หรือตำแหน่ง..."
+                      className="w-full bg-[#0f1422] border border-slate-800 rounded-xl pl-8 pr-3 py-1.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-slate-600"
+                    />
+                  </div>
+
+                  <select
+                    value={instrumentFilter}
+                    onChange={(e) => setInstrumentFilter(e.target.value)}
+                    className="bg-[#0f1422] border border-slate-800 rounded-xl px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-slate-600 cursor-pointer"
+                  >
+                    <option value="ALL" className="bg-[#0f1422]">
+                      ทุกตำแหน่ง ({members.length})
+                    </option>
+                    <option value="MANAGER" className="bg-[#0f1422]">
+                      ผู้จัดการวง ({managersCount})
+                    </option>
+                    {availableInstruments.map((inst) => (
+                      <option key={inst} value={inst} className="bg-[#0f1422]">
+                        {inst.split(' (')[0]}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-                {members.map((member) => {
-                  const isSelf = member.id === currentUserId;
-                  const isMemberManager = member.role === 'Band Manager';
+              {filteredMembers.length === 0 ? (
+                <div className="p-8 bg-[#111728] border border-slate-800 rounded-2xl text-center text-xs text-slate-400">
+                  ไม่พบสมาชิกที่ตรงกับคำค้นหาหรือตำแหน่งที่เลือก
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 items-start">
+                  {filteredMembers.map((member) => {
+                    const isSelf = member.id === currentUserId;
+                    const isMemberManager = member.role === 'Band Manager';
+                    const isExpanded = Boolean(expandedMemberIds[member.id]);
+                    const shortInstrument =
+                      member.instrument &&
+                      member.instrument !== 'Band Manager' &&
+                      member.instrument !== 'ไม่ระบุ (ผู้จัดการอย่างเดียว)'
+                        ? member.instrument.split(' (')[0]
+                        : isMemberManager
+                          ? 'ผู้จัดการ'
+                          : 'นักดนตรี';
 
-                  return (
-                    <div
-                      key={member.id}
-                      className="bg-[#111728] border border-slate-800 hover:border-slate-700 rounded-3xl p-5 shadow-sm flex flex-col justify-between transition"
-                    >
-                      <div>
-                        <div className="flex items-center space-x-3">
-                          <div
-                            className={`w-12 h-12 rounded-full bg-slate-800 border-2 flex items-center justify-center font-bold text-white text-base overflow-hidden shrink-0 ${
-                              isMemberManager
-                                ? 'border-rose-800 text-rose-300'
-                                : 'border-sky-800 text-sky-300'
-                            }`}
-                          >
-                            {member.avatar_url ? (
-                              <img
-                                src={member.avatar_url}
-                                alt={member.full_name}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <span>
-                                {member.full_name ? member.full_name.charAt(0).toUpperCase() : 'M'}
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex-1 min-w-0">
-                            <div className="flex items-center space-x-1.5">
-                              <h4 className="text-sm font-bold text-white truncate">
-                                {member.full_name}
-                                {isSelf && (
-                                  <span className="ml-1.5 text-[10px] text-slate-400 font-normal">
-                                    (คุณ)
-                                  </span>
-                                )}
-                              </h4>
-                              {isMemberManager && (
-                                <Crown className="w-3.5 h-3.5 text-rose-400 shrink-0" />
-                              )}
-                            </div>
-                            <p className="text-xs text-slate-300 truncate flex items-center space-x-1 mt-0.5">
-                              <Music2
-                                className={`w-3 h-3 shrink-0 ${
-                                  isMemberManager ? 'text-rose-400' : 'text-sky-400'
-                                }`}
-                              />
-                              <span className="truncate">
-                                {formatRoleAndInstrument(member.role, member.instrument)}
-                              </span>
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* รายละเอียดสมาชิก */}
-                        {member.bio && member.bio.trim() !== '' && (
-                          <div className="mt-3 p-2.5 rounded-xl bg-[#0b101d] border border-slate-800/70">
-                            <div className="flex items-start space-x-1.5">
-                              <FileText className="w-3 h-3 text-slate-500 shrink-0 mt-0.5" />
-                              <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-line break-words">
-                                {member.bio}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-
-                        <div className="mt-4 pt-3 border-t border-slate-800/80 space-y-1.5">
-                          <div className="flex justify-between items-center text-xs gap-2">
-                            <span className="text-slate-400 shrink-0">บทบาท:</span>
-                            <span
-                              className={`font-semibold text-right truncate ${
-                                isMemberManager ? 'text-rose-400' : 'text-sky-400'
+                    return (
+                      <div
+                        key={member.id}
+                        className={`bg-[#111728] border rounded-2xl shadow-sm transition overflow-hidden ${
+                          isExpanded
+                            ? 'border-slate-700'
+                            : 'border-slate-800/90 hover:border-slate-700'
+                        }`}
+                      >
+                        {/* ส่วนหัวการ์ดแบบกะทัดรัด (แสดงรูปโปรไฟล์ + ชื่อ + ป้ายตำแหน่งสั้นๆ) */}
+                        <button
+                          type="button"
+                          onClick={() => toggleMemberExpand(member.id)}
+                          className="w-full px-3.5 py-3 flex items-center justify-between gap-2.5 text-left hover:bg-slate-800/30 transition"
+                        >
+                          <div className="flex items-center space-x-3 min-w-0">
+                            <div
+                              className={`w-10 h-10 rounded-full bg-slate-800 border-2 flex items-center justify-center font-bold text-sm overflow-hidden shrink-0 ${
+                                isMemberManager
+                                  ? 'border-rose-600 text-rose-300'
+                                  : 'border-sky-600 text-sky-300'
                               }`}
                             >
-                              {formatRoleAndInstrument(member.role, member.instrument)}
-                            </span>
-                          </div>
-                          <div className="flex justify-between items-center text-xs">
-                            <span className="text-slate-400">เข้าร่วมเมื่อ:</span>
-                            <span className="font-mono text-slate-400 text-[11px]">
-                              {new Date(member.created_at).toLocaleDateString('th-TH')}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
+                              {member.avatar_url ? (
+                                <img
+                                  src={member.avatar_url}
+                                  alt={member.full_name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <span>
+                                  {member.full_name ? member.full_name.charAt(0).toUpperCase() : 'M'}
+                                </span>
+                              )}
+                            </div>
 
-                      {/* ปุ่มจัดการสำหรับผู้จัดการวง: จัดวางแนวตั้ง (บน-ล่าง) พอดีการ์ดทุกขนาดหน้าจอ */}
-                      {isManager && (
-                        <div className="mt-4 pt-3 border-t border-slate-800/60 flex flex-col gap-2">
-                          <button
-                            type="button"
-                            onClick={() => router.push(`/stack?memberId=${member.id}`)}
-                            className="w-full py-2 px-3 bg-rose-950/60 hover:bg-rose-900 border border-rose-800 rounded-xl text-rose-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
-                          >
-                            <Video className="w-3.5 h-3.5 shrink-0" />
-                            <span>{isSelf ? 'ดูคลิปซ้อมของฉัน' : 'ตรวจคลิปซ้อม'}</span>
-                          </button>
-
-                          {/* ปุ่มแต่งตั้งเป็นผู้จัดการวง (สำหรับสมาชิกที่ยังไม่ได้เป็นผู้จัดการ) */}
-                          {!isSelf && !isMemberManager && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setPromoteTarget(member);
-                                setPromoteMode('co');
-                                setInviteStatusMessage(null);
-                              }}
-                              className="w-full py-2 px-3 bg-amber-950/50 hover:bg-amber-900/70 border border-amber-700/70 rounded-xl text-amber-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
-                            >
-                              <UserCheck className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                              <span>แต่งตั้งเป็นผู้จัดการวง</span>
-                            </button>
-                          )}
-
-                          {/* ปุ่มยกเลิกการเป็นผู้จัดการวง (แสดงเมื่อมีผู้จัดการมากกว่า 1 คน) */}
-                          {isMemberManager && managersCount > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => setDemoteTarget(member)}
-                              className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl text-slate-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
-                            >
-                              <ShieldOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-                              <span>
-                                {isSelf
-                                  ? 'ยกเลิกการเป็นผู้จัดการวง (สละสิทธิ์)'
-                                  : 'ยกเลิกการเป็นผู้จัดการวง'}
+                            <div className="min-w-0">
+                              <div className="flex items-center space-x-1.5">
+                                <h4 className="text-sm font-bold text-white truncate">
+                                  {member.full_name}
+                                </h4>
+                                {isSelf && (
+                                  <span className="text-[10px] text-slate-400 shrink-0">(คุณ)</span>
+                                )}
+                                {isMemberManager && (
+                                  <Crown className="w-3.5 h-3.5 text-rose-400 shrink-0" />
+                                )}
+                              </div>
+                              <span
+                                className={`inline-block text-[11px] truncate ${
+                                  isMemberManager ? 'text-rose-300/90' : 'text-sky-400/90'
+                                }`}
+                              >
+                                {shortInstrument}
                               </span>
-                            </button>
-                          )}
+                            </div>
+                          </div>
 
-                          {!isSelf && (
-                            <button
-                              type="button"
-                              onClick={() => setKickTarget(member)}
-                              className="w-full py-2 px-3 bg-red-950/50 hover:bg-red-900/80 border border-red-900/80 rounded-xl text-red-300 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
-                            >
-                              <UserMinus className="w-3.5 h-3.5 shrink-0" />
-                              <span>ยกเลิกการเป็นสมาชิกวง</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                          <div className="flex items-center space-x-1.5 shrink-0">
+                            <span className="text-[10px] text-slate-400 hidden xs:inline">
+                              {isExpanded ? 'ย่อ' : 'ดูเพิ่ม'}
+                            </span>
+                            <ChevronDown
+                              className={`w-4 h-4 text-slate-400 transition-transform duration-200 ${
+                                isExpanded ? 'rotate-180 text-white' : ''
+                              }`}
+                            />
+                          </div>
+                        </button>
+
+                        {/* ส่วนรายละเอียดเมื่อกดขยาย */}
+                        {isExpanded && (
+                          <div className="px-4 pb-4 pt-2.5 border-t border-slate-800/80 bg-[#0d1220] space-y-3">
+                            {member.bio && member.bio.trim() !== '' && (
+                              <div className="p-2.5 rounded-xl bg-[#080d1a] border border-slate-800/80">
+                                <div className="flex items-start space-x-1.5">
+                                  <FileText className="w-3 h-3 text-slate-500 shrink-0 mt-0.5" />
+                                  <p className="text-[11px] text-slate-300 leading-relaxed whitespace-pre-line break-words">
+                                    {member.bio}
+                                  </p>
+                                </div>
+                              </div>
+                            )}
+
+                            <div className="space-y-1.5 text-xs">
+                              <div className="flex justify-between items-center gap-2">
+                                <span className="text-slate-400 shrink-0">บทบาทและตำแหน่ง:</span>
+                                <span
+                                  className={`font-semibold text-right truncate flex items-center gap-1 ${
+                                    isMemberManager ? 'text-rose-400' : 'text-sky-400'
+                                  }`}
+                                >
+                                  <Music2 className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    {formatRoleAndInstrument(member.role, member.instrument)}
+                                  </span>
+                                </span>
+                              </div>
+                              <div className="flex justify-between items-center">
+                                <span className="text-slate-400">เข้าร่วมเมื่อ:</span>
+                                <span className="font-mono text-slate-400 text-[11px]">
+                                  {new Date(member.created_at).toLocaleDateString('th-TH')}
+                                </span>
+                              </div>
+                            </div>
+
+                            {/* ปุ่มจัดการสำหรับผู้จัดการวง */}
+                            {isManager && (
+                              <div className="pt-2.5 border-t border-slate-800/70 flex flex-col gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => router.push(`/stack?memberId=${member.id}`)}
+                                  className="w-full py-2 px-3 bg-rose-950/60 hover:bg-rose-900 border border-rose-800 rounded-xl text-rose-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                                >
+                                  <Video className="w-3.5 h-3.5 shrink-0" />
+                                  <span>{isSelf ? 'ดูคลิปซ้อมของฉัน' : 'ตรวจคลิปซ้อม'}</span>
+                                </button>
+
+                                {!isSelf && !isMemberManager && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPromoteTarget(member);
+                                      setPromoteMode('co');
+                                      setInviteStatusMessage(null);
+                                    }}
+                                    className="w-full py-2 px-3 bg-amber-950/50 hover:bg-amber-900/70 border border-amber-700/70 rounded-xl text-amber-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                                  >
+                                    <UserCheck className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                                    <span>แต่งตั้งเป็นผู้จัดการวง</span>
+                                  </button>
+                                )}
+
+                                {isMemberManager && managersCount > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setDemoteTarget(member)}
+                                    className="w-full py-2 px-3 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl text-slate-200 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                                  >
+                                    <ShieldOff className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+                                    <span>
+                                      {isSelf
+                                        ? 'ยกเลิกการเป็นผู้จัดการวง (สละสิทธิ์)'
+                                        : 'ยกเลิกการเป็นผู้จัดการวง'}
+                                    </span>
+                                  </button>
+                                )}
+
+                                {!isSelf && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setKickTarget(member)}
+                                    className="w-full py-2 px-3 bg-red-950/50 hover:bg-red-900/80 border border-red-900/80 rounded-xl text-red-300 text-xs font-medium flex items-center justify-center space-x-1.5 transition"
+                                  >
+                                    <UserMinus className="w-3.5 h-3.5 shrink-0" />
+                                    <span>ยกเลิกการเป็นสมาชิกวง</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
-
-            {/* ส่งประกาศ */}
-            {isManager && (
-              <div className="bg-[#111728] border border-slate-800 rounded-3xl p-6 sm:p-8 shadow-sm mt-8">
-                <h3 className="text-base font-bold text-slate-200 mb-2 flex items-center space-x-2">
-                  <Send className="w-4 h-4 text-rose-500" />
-                  <span>ส่งประกาศถึงสมาชิกในวง</span>
-                </h3>
-                <form onSubmit={handleSendReport} className="space-y-3">
-                  <textarea
-                    rows={3}
-                    required
-                    value={managerReport}
-                    onChange={(e) => setManagerReport(e.target.value)}
-                    placeholder="พิมพ์ประกาศถึงสมาชิกในวงที่นี่..."
-                    className="w-full bg-[#182235] border border-slate-700/80 rounded-2xl p-4 text-sm text-white focus:outline-none focus:border-rose-500 transition placeholder-slate-500 resize-y"
-                  />
-                  <div className="flex items-center justify-between pt-1">
-                    {isSent ? (
-                      <span className="text-xs text-emerald-400 flex items-center space-x-1.5">
-                        <CheckCircle2 className="w-4 h-4" />
-                        <span>ส่งประกาศเรียบร้อย!</span>
-                      </span>
-                    ) : (
-                      <div />
-                    )}
-                    <button
-                      type="submit"
-                      className="px-5 py-2.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold shadow-sm transition flex items-center space-x-2"
-                    >
-                      <Send className="w-3.5 h-3.5" />
-                      <span>ส่งประกาศ</span>
-                    </button>
-                  </div>
-                </form>
-              </div>
-            )}
           </>
         )}
       </main>
 
-      {/* หน้าต่างแต่งตั้งผู้จัดการวง (เลือกรูปแบบสิทธิ์ได้ทั้ง 2 แบบ) */}
+      {/* ช่องพิมพ์ประกาศติดด้านล่างตลอดเหมือนแชท LINE (สำหรับผู้จัดการวง) */}
+      {bandId && isManager && (
+        <div className="fixed inset-x-0 bottom-16 sm:bottom-[70px] md:bottom-0 z-30 bg-[#0b101d]/95 backdrop-blur-xl border-t border-slate-800/90 shadow-[0_-6px_24px_rgba(0,0,0,0.45)]">
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-2.5">
+            {isSent && (
+              <div className="mb-1.5 text-[11px] text-emerald-400 flex items-center space-x-1">
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>ส่งประกาศถึงสมาชิกในวงเรียบร้อยแล้ว</span>
+              </div>
+            )}
+            <form onSubmit={handleSendReport} className="flex items-center gap-2">
+              <input
+                type="text"
+                required
+                value={managerReport}
+                onChange={(e) => setManagerReport(e.target.value)}
+                placeholder="พิมพ์ประกาศถึงสมาชิกในวง..."
+                className="flex-1 bg-[#161e31] border border-slate-700/90 rounded-full px-4 py-2.5 text-xs sm:text-sm text-white placeholder-slate-400 focus:outline-none focus:border-rose-500 transition"
+              />
+              <button
+                type="submit"
+                disabled={sendingReport || !managerReport.trim()}
+                className="px-4 py-2.5 rounded-full bg-rose-600 hover:bg-rose-500 disabled:bg-slate-800 disabled:text-slate-500 text-white text-xs font-bold transition flex items-center space-x-1.5 shrink-0 shadow-sm"
+              >
+                {sendingReport ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+                <span className="hidden xs:inline">ส่งประกาศ</span>
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* หน้าต่างแต่งตั้งผู้จัดการวง */}
       {promoteTarget && (
         <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
           <div className="w-full max-w-md bg-[#101422] border border-slate-800 rounded-3xl p-6 shadow-2xl space-y-4">
