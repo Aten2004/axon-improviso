@@ -1,6 +1,7 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
+import PwaRegister from "@/components/PwaRegister";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -12,17 +13,34 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-// กำหนด Title, รายละเอียด และ Icon ให้แสดงครบทั้ง Browser Bar, iPhone และอุปกรณ์ความละเอียดสูง
+// ตั้งค่า Viewport และสีแถบสถานะให้กลืนกับพื้นหลัง #080d1a ของแอป
+export const viewport: Viewport = {
+  themeColor: "#080d1a",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
+// กำหนด Title, รายละเอียด, การตั้งค่า PWA และ Icon จากโฟลเดอร์ public
 export const metadata: Metadata = {
   title: "A.X.O.N. Improviso | Intelligent Music Practice Node",
   description: "ระบบวิเคราะห์การซ้อมดนตรีอัจฉริยะ ตรวจจับ Onset Precision และ Tempo Stability",
+  applicationName: "AXON",
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: "black-translucent",
+    title: "AXON",
+  },
+  formatDetection: {
+    telephone: false,
+  },
   icons: {
     icon: [
-      { url: '/favicon.ico', sizes: 'any' },
-      { url: '/icon.png', type: 'image/png', sizes: '512x512' },
+      { url: "/favicon.ico", sizes: "any" },
+      { url: "/Logo.png", type: "image/png", sizes: "512x512" },
     ],
     apple: [
-      { url: '/apple-icon.png', sizes: '180x180', type: 'image/png' },
+      { url: "/Logo.png", sizes: "180x180", type: "image/png" },
     ],
   },
 };
@@ -43,6 +61,7 @@ export default function RootLayout({
         suppressHydrationWarning
         className="min-h-full flex flex-col bg-[#080d1a] text-white"
       >
+        <PwaRegister />
         {children}
       </body>
     </html>

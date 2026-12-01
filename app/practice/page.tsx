@@ -24,6 +24,8 @@ import {
   Disc3,
   SwitchCamera,
   CameraOff,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
@@ -66,6 +68,7 @@ function PracticeContent() {
   const [cameraReady, setCameraReady] = useState(false);
   const [cameraError, setCameraError] = useState<string | null>(null);
   const [switchingCamera, setSwitchingCamera] = useState(false);
+  const [isCameraFullscreen, setIsCameraFullscreen] = useState(false);
 
   // ชื่อรอบซ้อม (บังคับตั้งชื่อก่อนกดตกลงเริ่มวิเคราะห์)
   const [sessionTitle, setSessionTitle] = useState(paramSong || '');
@@ -154,6 +157,8 @@ function PracticeContent() {
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
 
+  const cameraContainerRef = useRef<HTMLDivElement | null>(null);
+  const nativeFullscreenRef = useRef(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const audioStreamRef = useRef<MediaStream | null>(null);
@@ -169,6 +174,76 @@ function PracticeContent() {
   useEffect(() => {
     facingModeRef.current = facingMode;
   }, [facingMode]);
+
+  // เข้าสู่โหมดกล้องเต็มจอ (ซ่อนแถบ URL เบราว์เซอร์ผ่าน Fullscreen API พร้อม Fallback สำหรับ iOS)
+  const enterCameraFullscreen = useCallback(async () => {
+    const container = cameraContainerRef.current;
+    if (!container) return;
+
+    try {
+      if (container.requestFullscreen) {
+        await container.requestFullscreen();
+        nativeFullscreenRef.current = true;
+      } else if ((container as any).webkitRequestFullscreen) {
+        await (container as any).webkitRequestFullscreen();
+        nativeFullscreenRef.current = true;
+      }
+    } catch {
+      nativeFullscreenRef.current = false;
+    }
+
+    setIsCameraFullscreen(true);
+  }, []);
+
+  // ออกจากโหมดกล้องเต็มจอกลับสู่หน้าเว็บปกติ
+  const exitCameraFullscreen = useCallback(async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else if ((document as any).webkitFullscreenElement) {
+        await (document as any).webkitExitFullscreen();
+      }
+    } catch {
+      // ข้ามหากเบราว์เซอร์ปิดเต็มจอไปแล้ว
+    }
+
+    nativeFullscreenRef.current = false;
+    setIsCameraFullscreen(false);
+  }, []);
+
+  // ซิงก์สถานะหากผู้ใช้กดปุ่ม ESC หรือปัดย้อนกลับเพื่อออกจาก Fullscreen
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      const fsEl =
+        document.fullscreenElement || (document as any).webkitFullscreenElement;
+      if (fsEl) {
+        nativeFullscreenRef.current = true;
+        setIsCameraFullscreen(true);
+      } else if (nativeFullscreenRef.current) {
+        nativeFullscreenRef.current = false;
+        setIsCameraFullscreen(false);
+      }
+    };
+
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+    };
+  }, []);
+
+  // ล็อกการเลื่อนหน้าเว็บพื้นหลังขณะขยายกล้องเต็มจอ
+  useEffect(() => {
+    if (isCameraFullscreen) {
+      document.body.style.overflow = 'hidden';
+    } else {
+      document.body.style.overflow = '';
+    }
+    return () => {
+      document.body.style.overflow = '';
+    };
+  }, [isCameraFullscreen]);
 
   // หยุดการวาดเฟรมลง Canvas
   const stopCanvasLoop = useCallback(() => {
@@ -249,8 +324,20 @@ function PracticeContent() {
       startCameraPreview(facingMode);
     } else if (!isRecording) {
       stopAllMediaStreams();
+      if (isCameraFullscreen) {
+        exitCameraFullscreen();
+      }
     }
-  }, [mode, pendingMedia, facingMode, isRecording, startCameraPreview, stopAllMediaStreams]);
+  }, [
+    mode,
+    pendingMedia,
+    facingMode,
+    isRecording,
+    isCameraFullscreen,
+    startCameraPreview,
+    stopAllMediaStreams,
+    exitCameraFullscreen,
+  ]);
 
   // สลับกล้องหน้า-หลัง (ใช้ได้ทั้งก่อนอัดและขณะกำลังอัดวิดีโออยู่)
   const handleToggleCamera = () => {
@@ -516,9 +603,10 @@ function PracticeContent() {
             }
           };
 
-          mediaRecorder.onstop = () => {
+          mediaRecorder.onstop = async () => {
             canvasVideoStream.getTracks().forEach((t) => t.stop());
             stopAllMediaStreams();
+            await exitCameraFullscreen();
 
             const elapsedSec = Math.max(
               1,
@@ -883,9 +971,16 @@ function PracticeContent() {
                     </div>
                   )}
 
-                  {/* โหมดเสียงและวิดีโอ (เปิดกล้องทันทีเพื่อหามุมกล้อง + สลับกล้องหน้า-หลังได้ตลอด) */}
+                  {/* โหมดเสียงและวิดีโอ (รองรับขยายเต็มจอซ่อนแถบ URL + ปุ่มอัด/จับเวลาลอยซ้อน) */}
                   {mode === 'video' && (
-                    <div className="relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800">
+                    <div
+                      ref={cameraContainerRef}
+                      className={
+                        isCameraFullscreen
+                          ? 'fixed inset-0 z-[100] w-screen h-[100dvh] bg-black overflow-hidden flex items-center justify-center'
+                          : 'relative w-full aspect-video bg-black rounded-xl overflow-hidden border border-slate-800'
+                      }
+                    >
                       <video
                         ref={videoRef}
                         className={`w-full h-full object-cover transition-transform ${
@@ -898,55 +993,131 @@ function PracticeContent() {
 
                       {/* ตัวจับเวลาและสถานะมุมซ้ายบน */}
                       <div
-                        className={`absolute top-3 left-3 font-mono text-xs bg-black/70 backdrop-blur-sm px-2.5 py-1 rounded-lg ${roleTheme.accentText} font-semibold flex items-center space-x-1.5 border border-white/10`}
+                        className={`absolute ${
+                          isCameraFullscreen
+                            ? 'top-5 left-5 text-sm sm:text-base px-3.5 py-1.5'
+                            : 'top-3 left-3 text-xs px-2.5 py-1'
+                        } font-mono bg-black/75 backdrop-blur-md rounded-xl ${
+                          roleTheme.accentText
+                        } font-semibold flex items-center space-x-2 border border-white/15 shadow-lg`}
                       >
                         <span
-                          className={`w-2 h-2 ${roleTheme.accentBg} rounded-full ${
+                          className={`w-2.5 h-2.5 ${roleTheme.accentBg} rounded-full ${
                             isRecording ? 'animate-ping' : ''
                           }`}
                         />
                         <span>{formatTimer(timer)}</span>
                         {!isRecording && cameraReady && (
-                          <span className="text-[10px] font-sans text-slate-300 ml-1">
+                          <span className="text-[11px] font-sans text-slate-300 ml-1 hidden sm:inline">
                             • พร้อมอัด ({facingMode === 'environment' ? 'กล้องหลัง' : 'กล้องหน้า'})
                           </span>
                         )}
                       </div>
 
-                      {/* ปุ่มสลับกล้องหน้า-หลัง มุมขวาบน (กดสลับได้ทั้งก่อนและระหว่างกำลังอัด) */}
-                      <button
-                        type="button"
-                        onClick={handleToggleCamera}
-                        disabled={switchingCamera}
-                        title={
-                          facingMode === 'environment'
-                            ? 'สลับเป็นกล้องหน้า'
-                            : 'สลับเป็นกล้องหลัง'
-                        }
-                        className="absolute top-3 right-3 px-3 py-1.5 rounded-xl bg-black/70 hover:bg-black/85 active:scale-95 backdrop-blur-sm border border-white/15 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-lg disabled:opacity-60"
+                      {/* ชุดปุ่มมุมขวาบน: สลับกล้องหน้า-หลัง + ย่อกลับหน้าเว็บ (เมื่อขยายเต็มจอ) */}
+                      <div
+                        className={`absolute ${
+                          isCameraFullscreen ? 'top-5 right-5' : 'top-3 right-3'
+                        } flex items-center space-x-2`}
                       >
-                        <SwitchCamera
-                          className={`w-4 h-4 ${roleTheme.accentText} ${
-                            switchingCamera ? 'animate-spin' : ''
-                          }`}
-                        />
-                        <span>{facingMode === 'environment' ? 'กล้องหลัง' : 'กล้องหน้า'}</span>
-                      </button>
+                        <button
+                          type="button"
+                          onClick={handleToggleCamera}
+                          disabled={switchingCamera}
+                          title={
+                            facingMode === 'environment'
+                              ? 'สลับเป็นกล้องหน้า'
+                              : 'สลับเป็นกล้องหลัง'
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 active:scale-95 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-lg disabled:opacity-60"
+                        >
+                          <SwitchCamera
+                            className={`w-4 h-4 ${roleTheme.accentText} ${
+                              switchingCamera ? 'animate-spin' : ''
+                            }`}
+                          />
+                          <span>{facingMode === 'environment' ? 'กล้องหลัง' : 'กล้องหน้า'}</span>
+                        </button>
+
+                        {isCameraFullscreen && (
+                          <button
+                            type="button"
+                            onClick={exitCameraFullscreen}
+                            title="ปิดโหมดเต็มจอและกลับหน้าเว็บ"
+                            className="px-3.5 py-1.5 rounded-xl bg-slate-900/90 hover:bg-slate-800 active:scale-95 backdrop-blur-md border border-white/25 text-xs font-bold text-white flex items-center space-x-1.5 transition shadow-lg"
+                          >
+                            <Minimize2 className="w-4 h-4 text-rose-400" />
+                            <span>ย่อกลับหน้าเว็บ</span>
+                          </button>
+                        )}
+                      </div>
+
+                      {/* ปุ่มขยายเต็มจอมุมขวาล่าง (แสดงตอนอยู่ในกรอบปกติ) */}
+                      {!isCameraFullscreen && (
+                        <button
+                          type="button"
+                          onClick={enterCameraFullscreen}
+                          title="ขยายกล้องเต็มจอ"
+                          className="absolute bottom-3 right-3 px-3 py-1.5 rounded-xl bg-black/75 hover:bg-black/90 active:scale-95 backdrop-blur-md border border-white/20 text-xs font-semibold text-white flex items-center space-x-1.5 transition shadow-lg"
+                        >
+                          <Maximize2 className={`w-4 h-4 ${roleTheme.accentText}`} />
+                          <span>ขยายเต็มจอ</span>
+                        </button>
+                      )}
+
+                      {/* ปุ่มเริ่ม/หยุดอัดลอยซ้อนด้านล่าง (แสดงเฉพาะตอนขยายเต็มจอ) */}
+                      {isCameraFullscreen && (
+                        <div className="absolute inset-x-0 bottom-0 pb-8 pt-10 px-4 bg-gradient-to-t from-black/90 via-black/45 to-transparent flex flex-col items-center justify-end pointer-events-none">
+                          <button
+                            type="button"
+                            onClick={handleStartStopRecord}
+                            disabled={isUploading}
+                            aria-label={isRecording ? 'หยุดบันทึก' : 'เริ่มบันทึก'}
+                            className={`pointer-events-auto w-16 h-16 rounded-full flex items-center justify-center transition-all active:scale-95 shadow-2xl ${
+                              isRecording ? roleTheme.recordRing : roleTheme.recordBtn
+                            }`}
+                          >
+                            {isRecording ? (
+                              <Square className="w-6 h-6 fill-white text-white" />
+                            ) : (
+                              <div className="w-6 h-6 rounded-full bg-white" />
+                            )}
+                          </button>
+                          <span className="text-xs text-white/90 mt-2.5 font-medium drop-shadow">
+                            {isRecording
+                              ? 'กำลังบันทึก • แตะเพื่อหยุดและดูตัวอย่าง'
+                              : rehearsalScope === 'band' && bandId
+                                ? 'แตะเพื่อเริ่มบันทึก (ซ้อมรวมวง)'
+                                : 'แตะเพื่อเริ่มบันทึก (ซ้อมเดี่ยว)'}
+                          </span>
+                        </div>
+                      )}
 
                       {/* แจ้งเตือนกรณีเปิดกล้องไม่ได้ */}
                       {cameraError && (
-                        <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center space-y-2.5">
+                        <div className="absolute inset-0 bg-slate-950/90 flex flex-col items-center justify-center p-4 text-center space-y-2.5 z-10">
                           <CameraOff className="w-8 h-8 text-rose-400" />
                           <p className="text-xs text-slate-300 max-w-xs leading-relaxed">
                             {cameraError}
                           </p>
-                          <button
-                            type="button"
-                            onClick={() => startCameraPreview(facingMode)}
-                            className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white border border-slate-700 transition"
-                          >
-                            ลองเปิดกล้องอีกครั้ง
-                          </button>
+                          <div className="flex items-center space-x-2">
+                            <button
+                              type="button"
+                              onClick={() => startCameraPreview(facingMode)}
+                              className="px-3.5 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-xs font-semibold text-white border border-slate-700 transition"
+                            >
+                              ลองเปิดกล้องอีกครั้ง
+                            </button>
+                            {isCameraFullscreen && (
+                              <button
+                                type="button"
+                                onClick={exitCameraFullscreen}
+                                className="px-3.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-xs font-semibold text-white transition"
+                              >
+                                ย่อกลับหน้าเว็บ
+                              </button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -978,7 +1149,7 @@ function PracticeContent() {
                   )}
                 </div>
 
-                {/* ปุ่มควบคุมการบันทึก */}
+                {/* ปุ่มควบคุมการบันทึก (โหมดหน้าจอปกติ) */}
                 {mode !== 'upload' && (
                   <div className="w-full pt-4 flex flex-col items-center border-t border-slate-800/80">
                     <button
