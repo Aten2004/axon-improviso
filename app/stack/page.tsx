@@ -1282,7 +1282,9 @@ function PracticeStackContent() {
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
         {/* 1. ส่วนหัวและตัวค้นหาหรือเลือกรอบซ้อม */}
-        <div className="flex flex-col gap-3 pb-4 border-b border-slate-800/80">
+        <div 
+        data-tour="stack-list"
+        className="flex flex-col gap-3 pb-4 border-b border-slate-800/80">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="flex items-center space-x-2">
@@ -1482,7 +1484,9 @@ function PracticeStackContent() {
             <p className="text-xs text-slate-400">กำลังโหลดข้อมูลการซ้อม...</p>
           </div>
         ) : !selectedSession ? (
-          <div className="p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
+          <div 
+          data-tour="stack-highlights"
+          className="p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
             <BarChart2 className="w-10 h-10 text-slate-600 mb-2" />
             <h3 className="text-sm font-semibold text-slate-300">ยังไม่มีประวัติการซ้อม</h3>
             <p className="text-xs text-slate-500 mt-1">
@@ -1937,7 +1941,9 @@ function PracticeStackContent() {
             </div>
 
             {/* 4. รายการจุดที่ควรแก้ไข */}
-            <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div 
+            data-tour="stack-highlights"
+            className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-white">

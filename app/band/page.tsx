@@ -908,7 +908,7 @@ export default function BandOverviewPage() {
         {/* กรณีที่ 1: ผู้ใช้ยังไม่มีสังกัดวง */}
         {!bandId ? (
           <div className="max-w-xl mx-auto mt-6 sm:mt-12">
-            <div className="bg-[#101422] border border-[#1F263B] rounded-[32px] p-6 sm:p-10 shadow-sm relative overflow-hidden">
+            <div data-tour="band-members" className="bg-[#101422] border border-[#1F263B] rounded-[32px] p-6 sm:p-10 shadow-sm relative overflow-hidden">
               <div className="flex flex-col sm:flex-row items-center sm:items-start space-y-4 sm:space-y-0 sm:space-x-5">
                 <div
                   className={`w-16 h-16 rounded-2xl bg-[#181D2E] border border-slate-800 flex items-center justify-center ${roleTheme.accentText} shadow-sm shrink-0`}
@@ -1178,6 +1178,7 @@ export default function BandOverviewPage() {
 
             {/* กระดานประกาศเรียลไทม์ */}
             <div
+              data-tour="band-activity"
               className={`border rounded-3xl p-5 mt-6 shadow-sm bg-[#0e1422] ${roleTheme.cardBorder}`}
             >
               <div className="flex items-start space-x-3">
@@ -1201,7 +1202,7 @@ export default function BandOverviewPage() {
             </div>
 
             {/* รายชื่อสมาชิก */}
-            <div className="mt-7">
+            <div data-tour="band-members" className="mt-7">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
                 <div className="flex items-center space-x-2">
                   <Users className={`w-5 h-5 ${roleTheme.accentText}`} />

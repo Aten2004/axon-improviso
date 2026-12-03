@@ -18,9 +18,11 @@ import {
   PlusCircle,
   X,
   FileText,
+  HelpCircle,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
+import { useTour } from '@/components/TourProvider';
 
 const USER_ROLE_OPTIONS = [
   'กลองชุด (Drums)',
@@ -68,6 +70,7 @@ const formatRoleAndInstrument = (role: string, instrument?: string | null) => {
 
 export default function SettingsPage() {
   const router = useRouter();
+  const { startTour } = useTour();
   const {
     role,
     userName,
@@ -538,7 +541,9 @@ export default function SettingsPage() {
         </div>
 
         {/* แบบฟอร์มตั้งค่าข้อมูลส่วนตัว */}
-        <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
+        <div 
+        data-tour="profile-info"
+        className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 sm:p-6 shadow-sm">
           <h2 className="text-sm font-bold text-slate-200 pb-3 border-b border-slate-800/80 mb-4">
             ตั้งค่าข้อมูลบัญชีและบทบาทผู้ใช้งาน
           </h2>
@@ -685,8 +690,18 @@ export default function SettingsPage() {
           </form>
         </div>
 
-        {/* ปุ่มออกจากระบบ */}
-        <div className="flex justify-end pt-2">
+        {/* ปุ่มสอนใช้งานอีกครั้ง และ ปุ่มออกจากระบบ */}
+        <div className="flex items-center justify-between pt-2">
+          <button
+            type="button"
+            data-tour="replay-tour-btn"
+            onClick={startTour}
+            className="flex items-center space-x-1.5 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-cyan-300 border border-slate-800 hover:border-cyan-500/50 rounded-xl text-xs font-medium transition"
+          >
+            <HelpCircle className="w-3.5 h-3.5" />
+            <span>สอนใช้งานอีกครั้ง</span>
+          </button>
+
           <button
             onClick={handleLogout}
             className={`flex items-center space-x-1.5 px-4 py-2 bg-slate-900 text-slate-400 border border-slate-800 rounded-xl text-xs transition ${roleTheme.logoutHover}`}

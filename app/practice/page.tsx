@@ -3,7 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback, Suspense } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
-import OnboardingModal from '@/components/OnboardingModal';
+// import OnboardingModal from '@/components/OnboardingModal';
 import KeySelector from '@/components/KeySelector';
 import { normalizeKeyId } from '@/lib/musicKeys';
 import { triggerSessionAnalysis } from '@/lib/api';
@@ -763,7 +763,10 @@ function PracticeContent() {
             )}
           </div>
 
-          <div className="bg-slate-900 p-1 rounded-xl flex border border-slate-800 text-xs">
+          <div
+            data-tour="practice-mode"
+            className="bg-slate-900 p-1 rounded-xl flex border border-slate-800 text-xs"
+          >
             {MODE_OPTIONS.map((m) => (
               <button
                 key={m.key}
@@ -947,7 +950,10 @@ function PracticeContent() {
               </div>
             ) : (
               /* โหมดบันทึกเสียง / วิดีโอ / อัปโหลดไฟล์ปกติ */
-              <div className="w-full bg-[#0d1220] rounded-2xl border border-slate-800 p-6 flex flex-col items-center justify-between min-h-[320px] sm:min-h-[380px]">
+              <div
+                data-tour="practice-upload"
+                className="w-full bg-[#0d1220] rounded-2xl border border-slate-800 p-6 flex flex-col items-center justify-between min-h-[320px] sm:min-h-[380px]"
+              >
                 {/* โหมดบันทึกเสียง */}
                 <div className="w-full flex-1 flex flex-col items-center justify-center">
                   {mode === 'audio' && (
@@ -1231,7 +1237,10 @@ function PracticeContent() {
             )}
 
             {/* แผงควบคุมจังหวะและคีย์ */}
-            <div className="bg-[#0d1220] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+            <div
+              data-tour="practice-bpm-key"
+              className="bg-[#0d1220] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4"
+            >
               <h2 className="text-xs font-semibold text-slate-400 tracking-wider">
                 การตั้งค่าจังหวะและคีย์
               </h2>
@@ -1362,7 +1371,7 @@ function PracticeContent() {
         </div>
       </main>
 
-      <OnboardingModal />
+      {/* <OnboardingModal /> */}
 
       {/* หน้าต่างกำลังอัปโหลด */}
       {isUploading && (

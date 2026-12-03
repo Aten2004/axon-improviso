@@ -783,6 +783,7 @@ export default function SongsPage() {
 
           {isManager ? (
             <button
+              data-tour="songs-add" 
               onClick={() => {
                 setNewBpm('');
                 setNewKey('C Major');
@@ -794,7 +795,10 @@ export default function SongsPage() {
               <span>เพิ่มเพลงต้นฉบับเข้าคลัง</span>
             </button>
           ) : (
-            <div className="flex items-center space-x-1.5 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-400 w-fit">
+            <div
+              data-tour="songs-add" 
+              className="flex items-center space-x-1.5 px-3 py-1.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-slate-400 w-fit"
+            >
               <Lock className="w-3.5 h-3.5" />
               <span>จัดการคลังได้เฉพาะผู้จัดการวง</span>
             </div>
@@ -820,7 +824,9 @@ export default function SongsPage() {
             <p className="text-xs text-slate-400">กำลังดึงข้อมูลคลังเพลง...</p>
           </div>
         ) : filteredSongs.length === 0 ? (
-          <div className="mt-8 p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
+          <div 
+          data-tour="songs-list"
+          className="mt-8 p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
             <Music className="w-10 h-10 text-slate-600 mb-2" />
             <h3 className="text-sm font-semibold text-slate-300">ยังไม่มีเพลงในคลัง</h3>
             <p className="text-xs text-slate-500 mt-1 max-w-sm">
@@ -830,7 +836,9 @@ export default function SongsPage() {
             </p>
           </div>
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 mt-5">
+          <div 
+          data-tour="songs-list"
+          className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5 mt-5">
             {filteredSongs.map((song) => {
               const tracksObj = resolveSongTracks(song);
               const hasSeparatedTracks =
