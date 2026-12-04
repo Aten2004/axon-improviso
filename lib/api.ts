@@ -1,5 +1,60 @@
 const AUDIO_ENGINE_BASE = process.env.NEXT_PUBLIC_COLAB_API_URL || '';
 
+export interface HighlightDetailTelemetry {
+  timestamp_str?: string;
+  time_seconds?: number;
+  end_seconds?: number;
+  error_type?: string;
+  frequency_band?: string;
+  severity_pct?: number;
+  avg_dev_ms?: number;
+  harm_sim_pct?: number;
+  description?: string;
+}
+
+export interface OnsetTimelinePoint {
+  t: number;
+  ref: number;
+  prac: number;
+}
+
+export interface OnsetMarkerPoint {
+  t: number;
+  ok: boolean;
+  dev_ms: number | null;
+}
+
+export interface DtwDriftPoint {
+  t: number;
+  drift_ms: number;
+}
+
+export interface WindowStatPoint {
+  t0: number;
+  t1: number;
+  err_pct: number;
+  harm_pct: number;
+  dev_ms: number;
+  dropout?: boolean;
+}
+
+export interface DetailedChartsTelemetry {
+  mode: 'reference' | 'solo';
+  clip_duration: number;
+  overlap_start_sec: number;
+  overlap_end_sec: number;
+  tolerance_ms: number;
+  error_threshold_pct: number;
+  matched_count: number;
+  total_ref_onsets: number;
+  onset_timeline: OnsetTimelinePoint[];
+  onset_markers: OnsetMarkerPoint[];
+  dtw_drift: DtwDriftPoint[];
+  window_stats: WindowStatPoint[];
+  chroma_prac: number[];
+  chroma_ref?: number[];
+}
+
 export interface SessionTelemetry {
   detected_key?: string;
   reference_key?: string;
@@ -9,14 +64,17 @@ export interface SessionTelemetry {
   mean_dev_ms?: number;
   f1_linear?: number;
   f1_dtw?: number;
+  precision?: number;
+  recall?: number;
   global_offset_sec?: number;
   time_saved_pct?: number;
+  highlight_details?: HighlightDetailTelemetry[];
+  charts?: DetailedChartsTelemetry;
   error?: string;
 }
 
 function canCallDirectApi(): boolean {
   if (!AUDIO_ENGINE_BASE) return false;
-  // ป้องกันเบราว์เซอร์บล็อกกรณีหน้าเว็บเป็น HTTPS (Vercel) แต่ URL ชี้ไปที่ HTTP localhost
   if (
     typeof window !== 'undefined' &&
     window.location.protocol === 'https:' &&

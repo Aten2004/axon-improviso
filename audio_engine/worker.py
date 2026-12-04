@@ -366,6 +366,13 @@ def detect_key_multi_stem(stems: dict, source_type: str = "rehearsal", temp_file
     best_score = combined_scores[best_key_24]
     root_norm, mode_norm = normalize_key_label(best_key_24)
 
+    chroma_mean_12 = np.mean(chroma_harm, axis=1)
+    max_c = float(np.max(chroma_mean_12)) if chroma_mean_12.size > 0 else 0.0
+    chroma_profile_12 = [
+        round(float(v / max_c * 100.0), 1) if max_c > 1e-8 else 0.0
+        for v in chroma_mean_12
+    ]
+
     return {
         "key_24": best_key_24,
         "root": root_norm,
@@ -373,6 +380,7 @@ def detect_key_multi_stem(stems: dict, source_type: str = "rehearsal", temp_file
         "display_key": format_key_display(root_norm, mode_norm),
         "confidence": round(min(1.0, best_score), 3),
         "algorithm": algo_used,
+        "chroma_profile": chroma_profile_12,
     }
 
 
@@ -779,10 +787,12 @@ def analyze_practice_against_reference(
     prac_root, prac_mode = prac_key_info["root"], prac_key_info["mode"]
     semi_diff = semitone_distance(ref_root, prac_root)
     is_key_match = (ref_root == prac_root) and (ref_mode == prac_mode)
+    # อนุโลมคีย์ข้างเคียง (Circle of Fifths: ±5 ครึ่งเสียง โหมดเดียวกัน) ไม่ให้ปักจุดผิดหลอกตอน 00:00
+    is_key_acceptable = is_key_match or ((abs(semi_diff) in (5, 7)) and (ref_mode == prac_mode))
 
     highlights = []
 
-    if not is_key_match:
+    if not is_key_acceptable:
         if semi_diff == 0 and ref_mode != prac_mode:
             detail_msg = f"โหมดสเกลไม่ตรงกัน (เล่นเป็น {prac_key_info['display_key']} แต่ต้นฉบับคือ {ref_key_display})"
         elif semi_diff > 0:
@@ -817,6 +827,7 @@ def analyze_practice_against_reference(
     mean_ref_hh = float(np.mean(rms_ref_hh_ov)) + 1e-8
     mean_prac_hh = float(np.mean(rms_prac_hh_ov)) + 1e-8
 
+    window_stats_chart = []
     raw_window_events = []
     for w_start in np.arange(0, max(0.1, overlap_sec - WIN_SEC + 0.1), HOP_SEC):
         w_end = min(overlap_sec, w_start + WIN_SEC)
@@ -856,6 +867,15 @@ def analyze_practice_against_reference(
 
         abs_start = w_start + clip_base_offset
         abs_end = w_end + clip_base_offset
+
+        window_stats_chart.append({
+            "t0": round(float(abs_start), 2),
+            "t1": round(float(abs_end), 2),
+            "err_pct": round(float(error_ratio * 100.0), 1),
+            "harm_pct": round(float(max(0.0, min(1.0, harm_sim)) * 100.0), 1),
+            "dev_ms": round(float(avg_signed_ms), 1),
+            "dropout": bool(is_dropout),
+        })
 
         if is_dropout:
             band_label = identify_dominant_frequency_band("Precision", "dropout", kick_diff, hihat_diff, perc_diff, harm_diff)
@@ -961,13 +981,72 @@ def analyze_practice_against_reference(
 
     raw_acc = best_res["f1_score"] * 100.0
     scaled_acc = min(100.0, raw_acc * 1.35)
-    if not is_key_match:
+    if not is_key_acceptable:
         scaled_acc = max(0.0, scaled_acc - 15.0)
 
     bpm_stability = max(0.0, min(100.0, 100.0 - (best_res["mean_dev_ms"] * 0.65)))
     total_hl_sec = sum(max(2.0, h["end_seconds"] - h["time_seconds"]) for h in highlights)
     clip_dur = prac_feat["raw_duration_sec"]
     time_saved_pct = max(0.0, (1.0 - (total_hl_sec / clip_dur)) * 100.0) if clip_dur > 0 else 0.0
+
+    # --- สร้างข้อมูลกราฟแบบ Interactive (Downsampled JSON) ---
+    n_env_pts = min(180, max(1, overlap_frames))
+    ref_norm_env = env_ref_ov / (float(np.max(env_ref_ov)) + 1e-8)
+    prac_norm_env = env_prac_ov / (float(np.max(env_prac_ov)) + 1e-8)
+    env_edges = np.linspace(0, overlap_frames, n_env_pts + 1, dtype=int)
+    onset_timeline = []
+    for bi in range(n_env_pts):
+        s_i, e_i = int(env_edges[bi]), max(int(env_edges[bi]) + 1, int(env_edges[bi + 1]))
+        t_mid = ((s_i + e_i) * 0.5 * frame_time) + clip_base_offset
+        onset_timeline.append({
+            "t": round(float(t_mid), 2),
+            "ref": round(float(np.max(ref_norm_env[s_i:e_i]) * 100.0), 1),
+            "prac": round(float(np.max(prac_norm_env[s_i:e_i]) * 100.0), 1),
+        })
+
+    onset_markers = []
+    for idx_r, r_t in enumerate(ref_times):
+        is_ok = bool(best_res["matched_ref_flags"][idx_r])
+        dev_v = best_res["signed_devs_ms"][idx_r]
+        onset_markers.append({
+            "t": round(float(r_t + clip_base_offset), 2),
+            "ok": is_ok,
+            "dev_ms": round(float(dev_v), 1) if (is_ok and not np.isnan(dev_v)) else None,
+        })
+
+    n_dtw_pts = min(150, len(unique_prac_t))
+    dtw_indices = np.linspace(0, max(0, len(unique_prac_t) - 1), n_dtw_pts, dtype=int) if n_dtw_pts > 0 else []
+    dtw_drift_chart = [
+        {
+            "t": round(float(unique_prac_t[di] + clip_base_offset), 2),
+            "drift_ms": round(float(bounded_drift[di] * 1000.0), 1),
+        }
+        for di in dtw_indices
+    ]
+
+    chr_ref_mean = np.mean(chr_ref_ov, axis=1)
+    chr_prac_mean = np.mean(chr_prac_ov, axis=1)
+    max_cr = float(np.max(chr_ref_mean)) + 1e-8
+    max_cp = float(np.max(chr_prac_mean)) + 1e-8
+    chroma_ref_12 = [round(float(v / max_cr * 100.0), 1) for v in chr_ref_mean]
+    chroma_prac_12 = [round(float(v / max_cp * 100.0), 1) for v in chr_prac_mean]
+
+    charts_payload = {
+        "mode": "reference",
+        "clip_duration": round(float(clip_dur), 2),
+        "overlap_start_sec": round(float(clip_base_offset), 2),
+        "overlap_end_sec": round(float(clip_base_offset + overlap_sec), 2),
+        "tolerance_ms": round(float(adaptive_tol_sec * 1000.0), 1),
+        "error_threshold_pct": round(float(error_thresh * 100.0), 1),
+        "matched_count": int(np.sum(best_res["matched_ref_flags"])),
+        "total_ref_onsets": int(len(ref_times)),
+        "onset_timeline": onset_timeline,
+        "onset_markers": onset_markers,
+        "dtw_drift": dtw_drift_chart,
+        "window_stats": window_stats_chart,
+        "chroma_prac": chroma_prac_12,
+        "chroma_ref": chroma_ref_12,
+    }
 
     return {
         "accuracy_score": round(scaled_acc, 1),
@@ -976,14 +1055,17 @@ def analyze_practice_against_reference(
         "mean_dev_ms": best_res["mean_dev_ms"],
         "f1_linear": res_linear["f1_score"],
         "f1_dtw": best_res["f1_score"],
+        "precision": best_res["precision"],
+        "recall": best_res["recall"],
         "global_offset_sec": round(global_offset_sec, 3),
         "time_saved_pct": round(time_saved_pct, 1),
         "detected_key": prac_key_info["display_key"],
         "reference_key": ref_key_display,
-        "key_match": is_key_match,
+        "key_match": is_key_acceptable,
         "key_confidence": prac_key_info["confidence"],
         "key_algorithm": prac_key_info["algorithm"],
         "highlights": highlights,
+        "charts": charts_payload,
     }
 
 
@@ -1048,6 +1130,47 @@ def analyze_practice_solo(prac_stems: dict, bpm: float, ref_key_str: str, prac_k
     stability = max(0.0, min(100.0, 100.0 - dev_ms * 0.7))
     accuracy = stability if is_key_match else max(0.0, stability - 15.0)
 
+    # --- สร้างข้อมูลกราฟแบบ Interactive สำหรับโหมดซ้อมอิสระ ---
+    frame_time = HOP_LENGTH / sr
+    n_pts = min(160, max(1, len(onset_env)))
+    env_norm = onset_env / (float(np.max(onset_env)) + 1e-8)
+    edges = np.linspace(0, len(onset_env), n_pts + 1, dtype=int)
+    onset_timeline_solo = []
+    for bi in range(n_pts):
+        s_i, e_i = int(edges[bi]), max(int(edges[bi]) + 1, int(edges[bi + 1]))
+        t_mid = ((s_i + e_i) * 0.5 * frame_time) + prac_stems["leading_trim_sec"]
+        onset_timeline_solo.append({
+            "t": round(float(t_mid), 2),
+            "ref": 0.0,
+            "prac": round(float(np.max(env_norm[s_i:e_i]) * 100.0), 1),
+        })
+
+    expected_step = 60.0 / safe_bpm
+    dtw_drift_solo = []
+    if len(beat_times) >= 2:
+        for i in range(len(beat_times) - 1):
+            local_diff_ms = ((beat_times[i + 1] - beat_times[i]) - expected_step) * 1000.0
+            dtw_drift_solo.append({
+                "t": round(float(beat_times[i] + prac_stems["leading_trim_sec"]), 2),
+                "drift_ms": round(float(np.clip(local_diff_ms, -350.0, 350.0)), 1),
+            })
+
+    solo_charts = {
+        "mode": "solo",
+        "clip_duration": round(float(prac_stems["duration_sec"]), 2),
+        "overlap_start_sec": round(float(prac_stems["leading_trim_sec"]), 2),
+        "overlap_end_sec": round(float(prac_stems["duration_sec"]), 2),
+        "tolerance_ms": 45.0,
+        "error_threshold_pct": 60.0,
+        "matched_count": len(beat_times),
+        "total_ref_onsets": len(beat_times),
+        "onset_timeline": onset_timeline_solo,
+        "onset_markers": [],
+        "dtw_drift": dtw_drift_solo,
+        "window_stats": [],
+        "chroma_prac": prac_key_info.get("chroma_profile", [0.0] * 12),
+    }
+
     return {
         "accuracy_score": round(accuracy, 1),
         "bpm_stability": round(stability, 1),
@@ -1055,6 +1178,8 @@ def analyze_practice_solo(prac_stems: dict, bpm: float, ref_key_str: str, prac_k
         "mean_dev_ms": round(dev_ms, 2),
         "f1_linear": 0.0,
         "f1_dtw": 0.0,
+        "precision": 0.0,
+        "recall": 0.0,
         "global_offset_sec": 0.0,
         "time_saved_pct": 80.0,
         "detected_key": prac_key_info["display_key"],
@@ -1063,6 +1188,7 @@ def analyze_practice_solo(prac_stems: dict, bpm: float, ref_key_str: str, prac_k
         "key_confidence": prac_key_info["confidence"],
         "key_algorithm": prac_key_info["algorithm"],
         "highlights": highlights,
+        "charts": solo_charts,
     }
 
 
@@ -1149,6 +1275,8 @@ def process_practice_session(session: dict):
             "mean_dev_ms": analysis["mean_dev_ms"],
             "f1_linear": analysis["f1_linear"],
             "f1_dtw": analysis["f1_dtw"],
+            "precision": analysis.get("precision", 0.0),
+            "recall": analysis.get("recall", 0.0),
             "global_offset_sec": analysis["global_offset_sec"],
             "time_saved_pct": analysis["time_saved_pct"],
             "highlight_details": [
@@ -1165,6 +1293,7 @@ def process_practice_session(session: dict):
                 }
                 for h in analysis["highlights"]
             ],
+            "charts": analysis.get("charts"),
         }
 
         supabase.table("practice_sessions").update({

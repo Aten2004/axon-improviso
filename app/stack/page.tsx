@@ -1,11 +1,13 @@
 'use client';
 
 import React, { useState, useEffect, useRef, Suspense, useCallback } from 'react';
+import { useTour } from '@/components/TourProvider';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import SmartHighlightsModal from '@/components/SmartHighlightsModal';
 import { normalizeKeyId } from '@/lib/musicKeys';
 import { useRouter, useSearchParams } from 'next/navigation';
+import DetailedAnalysisView from '@/components/DetailedAnalysisView';
 import {
   AlertTriangle,
   MessageSquare,
@@ -41,6 +43,8 @@ import {
   Clock,
   ArrowLeftRight,
   ExternalLink,
+  LayoutList,
+  LineChart,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -301,6 +305,18 @@ function PracticeStackContent() {
 
   const [activeErrorTab, setActiveErrorTab] = useState<'All' | 'Tempo' | 'Precision' | 'Key'>('All');
   const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
+  const [analysisViewMode, setAnalysisViewMode] = useState<'normal' | 'detailed'>('normal');
+
+  const { currentStep } = useTour();
+
+  useEffect(() => {
+    if (!currentStep) return;
+    if (currentStep.id.startsWith('stack-chart-')) {
+      setAnalysisViewMode('detailed');
+    } else if (currentStep.id === 'stack-highlights') {
+      setAnalysisViewMode('normal');
+    }
+  }, [currentStep]);
 
   // สถานะเครื่องเล่นสื่อแบบฝังในหน้า
   const playerRef = useRef<HTMLVideoElement | HTMLAudioElement | null>(null);
@@ -1282,9 +1298,10 @@ function PracticeStackContent() {
 
       <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-5 space-y-5">
         {/* 1. ส่วนหัวและตัวค้นหาหรือเลือกรอบซ้อม */}
-        <div 
-        data-tour="stack-list"
-        className="flex flex-col gap-3 pb-4 border-b border-slate-800/80">
+        <div
+          data-tour="stack-list"
+          className="flex flex-col gap-3 pb-4 border-b border-slate-800/80"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div>
               <div className="flex items-center space-x-2">
@@ -1484,9 +1501,10 @@ function PracticeStackContent() {
             <p className="text-xs text-slate-400">กำลังโหลดข้อมูลการซ้อม...</p>
           </div>
         ) : !selectedSession ? (
-          <div 
-          data-tour="stack-highlights"
-          className="p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center">
+          <div
+            data-tour="stack-highlights"
+            className="p-10 bg-[#0f1422] border border-dashed border-slate-800 rounded-2xl text-center flex flex-col items-center"
+          >
             <BarChart2 className="w-10 h-10 text-slate-600 mb-2" />
             <h3 className="text-sm font-semibold text-slate-300">ยังไม่มีประวัติการซ้อม</h3>
             <p className="text-xs text-slate-500 mt-1">
@@ -1940,21 +1958,54 @@ function PracticeStackContent() {
               </div>
             </div>
 
-            {/* 4. รายการจุดที่ควรแก้ไข */}
-            <div 
-            data-tour="stack-highlights"
-            className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4">
+            {/* 4. รายการจุดที่ควรแก้ไข / มุมมองวิเคราะห์เชิงลึก */}
+            <div
+              data-tour="stack-highlights"
+              className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4 sm:p-5 space-y-4"
+            >
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h2 className="text-sm sm:text-base font-bold text-white">
-                    จุดที่ควรแก้ไขในรอบนี้ ({filteredHighlights.length} รายการ)
+                    {analysisViewMode === 'detailed'
+                      ? 'วิเคราะห์เชิงลึกและกราฟสัญญาณเสียง'
+                      : `จุดที่ควรแก้ไขในรอบนี้ (${filteredHighlights.length} รายการ)`}
                   </h2>
                   <p className="text-[11px] text-slate-400 mt-0.5">
-                    แตะที่การ์ดเพื่อกระโดดไปเล่นตรงจุดนั้นทันที (แตะซ้ำเพื่อหยุดเล่น) • ดูตัวเลขอย่างละเอียดได้ที่ปุ่มดาวน์โหลดรายงาน
+                    {analysisViewMode === 'detailed'
+                      ? 'ดูกราฟ Onset Alignment, Bounded DTW, Error Density และ 12-Note Chroma พร้อมคลิกข้ามเวลาบนกราฟได้ทันที'
+                      : 'แตะที่การ์ดเพื่อกระโดดไปเล่นตรงจุดนั้นทันที (แตะซ้ำเพื่อหยุดเล่น) • ดูตัวเลขอย่างละเอียดได้ที่ปุ่มดาวน์โหลดรายงาน'}
                   </p>
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
+                  {/* ปุ่มสลับโหมด มุมมองปกติ / วิเคราะห์เชิงลึก */}
+                  <div data-tour="stack-mode-toggle" className="inline-flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisViewMode('normal')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition ${
+                        analysisViewMode === 'normal'
+                          ? 'bg-slate-800 text-white font-semibold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <LayoutList className="w-3.5 h-3.5" />
+                      <span>มุมมองปกติ</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAnalysisViewMode('detailed')}
+                      className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition ${
+                        analysisViewMode === 'detailed'
+                          ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      <LineChart className="w-3.5 h-3.5" />
+                      <span>วิเคราะห์เชิงลึก</span>
+                    </button>
+                  </div>
+
                   <button
                     type="button"
                     onClick={handleCopyErrorSummary}
@@ -1993,102 +2044,118 @@ function PracticeStackContent() {
                 </div>
               </div>
 
-              {highlights.length > 0 && (
-                <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
-                  {(
-                    [
-                      { key: 'All', label: `ทั้งหมด (${highlights.length})` },
-                      {
-                        key: 'Tempo',
-                        label: `จังหวะ (${highlights.filter((h) => h.error_type === 'Tempo').length})`,
-                      },
-                      {
-                        key: 'Precision',
-                        label: `เข้าท่อน (${highlights.filter((h) => h.error_type === 'Precision').length})`,
-                      },
-                      {
-                        key: 'Key',
-                        label: `คีย์ (${highlights.filter((h) => h.error_type === 'Key').length})`,
-                      },
-                    ] as const
-                  ).map((t) => (
-                    <button
-                      key={t.key}
-                      type="button"
-                      onClick={() => setActiveErrorTab(t.key)}
-                      className={`flex-1 py-1.5 rounded-lg font-medium transition ${
-                        activeErrorTab === t.key
-                          ? 'bg-slate-800 text-white font-semibold'
-                          : 'text-slate-400 hover:text-slate-200'
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {filteredHighlights.length === 0 ? (
-                <div className="p-6 bg-slate-900/50 border border-slate-800/80 rounded-xl text-center">
-                  <p className="text-xs text-slate-400">
-                    {selectedSession.status === 'pending_analysis'
-                      ? 'กำลังรอผลการวิเคราะห์...'
-                      : 'ไม่พบจุดบกพร่องในหมวดหมู่นี้'}
-                  </p>
-                </div>
+              {analysisViewMode === 'detailed' ? (
+                <DetailedAnalysisView
+                  bpm={selectedSession.bpm}
+                  telemetry={telemetry}
+                  highlights={highlights}
+                  currentTime={currentTime}
+                  duration={effectiveDuration}
+                  accentColor={roleTheme.chartLine}
+                  onSeek={(sec) => seekToSecond(sec)}
+                  onReanalyze={handleReanalyzeSession}
+                  reanalyzing={reanalyzing}
+                />
               ) : (
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  {filteredHighlights.map((item) => {
-                    const meta = getCategoryMeta(item.error_type);
-                    const parsed = parseHighlightDisplay(item, telemetry?.highlight_details);
-                    const isSelected = activeHighlightId === item.id;
-                    const isThisPlaying = isSelected && isPlaying;
+                <>
+                  {highlights.length > 0 && (
+                    <div className="flex bg-slate-950 p-1 rounded-xl border border-slate-800 text-xs">
+                      {(
+                        [
+                          { key: 'All', label: `ทั้งหมด (${highlights.length})` },
+                          {
+                            key: 'Tempo',
+                            label: `จังหวะ (${highlights.filter((h) => h.error_type === 'Tempo').length})`,
+                          },
+                          {
+                            key: 'Precision',
+                            label: `เข้าท่อน (${highlights.filter((h) => h.error_type === 'Precision').length})`,
+                          },
+                          {
+                            key: 'Key',
+                            label: `คีย์ (${highlights.filter((h) => h.error_type === 'Key').length})`,
+                          },
+                        ] as const
+                      ).map((t) => (
+                        <button
+                          key={t.key}
+                          type="button"
+                          onClick={() => setActiveErrorTab(t.key)}
+                          className={`flex-1 py-1.5 rounded-lg font-medium transition ${
+                            activeErrorTab === t.key
+                              ? 'bg-slate-800 text-white font-semibold'
+                              : 'text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {t.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
 
-                    return (
-                      <div
-                        key={item.id}
-                        onClick={() => seekToSecond(item.timestamp_seconds, item.id)}
-                        className={`border rounded-xl p-3.5 cursor-pointer transition flex items-start justify-between gap-3 ${
-                          isSelected
-                            ? roleTheme.activeCard
-                            : `bg-[#131a2c] ${roleTheme.highlightBorder}`
-                        }`}
-                      >
-                        <div className="space-y-1.5 min-w-0">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span
-                              className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border ${roleTheme.highlightBadge}`}
-                            >
-                              {item.timestamp_str}
-                            </span>
-                            <span
-                              className={`text-[10px] px-2 py-0.5 rounded border font-semibold ${meta.badgeClass}`}
-                            >
-                              {meta.label}
-                            </span>
+                  {filteredHighlights.length === 0 ? (
+                    <div className="p-6 bg-slate-900/50 border border-slate-800/80 rounded-xl text-center">
+                      <p className="text-xs text-slate-400">
+                        {selectedSession.status === 'pending_analysis'
+                          ? 'กำลังรอผลการวิเคราะห์...'
+                          : 'ไม่พบจุดบกพร่องในหมวดหมู่นี้'}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      {filteredHighlights.map((item) => {
+                        const meta = getCategoryMeta(item.error_type);
+                        const parsed = parseHighlightDisplay(item, telemetry?.highlight_details);
+                        const isSelected = activeHighlightId === item.id;
+                        const isThisPlaying = isSelected && isPlaying;
+
+                        return (
+                          <div
+                            key={item.id}
+                            onClick={() => seekToSecond(item.timestamp_seconds, item.id)}
+                            className={`border rounded-xl p-3.5 cursor-pointer transition flex items-start justify-between gap-3 ${
+                              isSelected
+                                ? roleTheme.activeCard
+                                : `bg-[#131a2c] ${roleTheme.highlightBorder}`
+                            }`}
+                          >
+                            <div className="space-y-1.5 min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span
+                                  className={`text-[11px] font-mono font-bold px-2 py-0.5 rounded border ${roleTheme.highlightBadge}`}
+                                >
+                                  {item.timestamp_str}
+                                </span>
+                                <span
+                                  className={`text-[10px] px-2 py-0.5 rounded border font-semibold ${meta.badgeClass}`}
+                                >
+                                  {meta.label}
+                                </span>
+                              </div>
+
+                              <div className="inline-flex items-center space-x-1 text-[10px] text-cyan-300 bg-cyan-950/50 border border-cyan-800/60 px-2 py-0.5 rounded-md">
+                                <Radio className="w-3 h-3 shrink-0" />
+                                <span>{parsed.frequencyBand}</span>
+                              </div>
+
+                              <p className="text-xs text-slate-200 leading-relaxed">
+                                {parsed.cleanText}
+                              </p>
+                            </div>
+
+                            <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0 self-center text-slate-300">
+                              {isThisPlaying ? (
+                                <Pause className="w-3.5 h-3.5" />
+                              ) : (
+                                <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                              )}
+                            </div>
                           </div>
-
-                          <div className="inline-flex items-center space-x-1 text-[10px] text-cyan-300 bg-cyan-950/50 border border-cyan-800/60 px-2 py-0.5 rounded-md">
-                            <Radio className="w-3 h-3 shrink-0" />
-                            <span>{parsed.frequencyBand}</span>
-                          </div>
-
-                          <p className="text-xs text-slate-200 leading-relaxed">
-                            {parsed.cleanText}
-                          </p>
-                        </div>
-
-                        <div className="w-8 h-8 rounded-full bg-slate-900 border border-slate-700 flex items-center justify-center shrink-0 self-center text-slate-300">
-                          {isThisPlaying ? (
-                            <Pause className="w-3.5 h-3.5" />
-                          ) : (
-                            <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </>
               )}
             </div>
 

@@ -91,7 +91,7 @@ export default function SpotlightTour() {
   if (!currentStep) return null;
 
   const pad = 8;
-  const tooltipWidth = Math.min(340, viewport.width - 24);
+  const tooltipWidth = Math.min(380, viewport.width - 24);
   const isLastStep = currentStepIndex === totalSteps - 1;
 
   const getTooltipStyle = (): React.CSSProperties => {
@@ -106,7 +106,7 @@ export default function SpotlightTour() {
 
     const spaceBelow = viewport.height - (targetRect.top + targetRect.height);
     const spaceAbove = targetRect.top;
-    const estimatedHeight = 220;
+    const estimatedHeight = 270;
 
     let top = targetRect.top + targetRect.height + pad + 12;
     if (spaceBelow < estimatedHeight && spaceAbove > estimatedHeight) {
@@ -156,7 +156,7 @@ export default function SpotlightTour() {
         </div>
 
         <h3 className="mb-1.5 text-base font-semibold text-white">{currentStep.title}</h3>
-        <p className="mb-5 text-sm leading-relaxed text-zinc-300">{currentStep.description}</p>
+        <p className="mb-5 text-sm leading-relaxed text-zinc-300 whitespace-pre-line">{currentStep.description}</p>
 
         <div className="flex items-center justify-between gap-2">
           <button
