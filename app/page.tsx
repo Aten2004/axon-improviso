@@ -409,7 +409,7 @@ export default function LandingAuthPage() {
               </div>
               <h2 className="text-4xl font-extrabold tracking-tight leading-tight text-white">
                 A.X.O.N. Improviso <br />
-                <span className="text-[#FF2E63]">ผู้ช่วยซ้อมดนตรีประจำวง</span>
+                <span className="text-[#FF2E63]">ผู้ช่วยซ้อมดนตรีประจำตัว</span>
               </h2>
               <p className="text-sm text-slate-300 font-light max-w-md leading-relaxed pt-1">
                 เว็บแอปพลิเคชันผู้ช่วยซ้อมดนตรีอัจฉริยะสำหรับนักดนตรีและวงดนตรี บันทึกการซ้อม
