@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
+import AxonLoader from '@/components/AxonLoader';
 import { useRouter } from 'next/navigation';
 import {
   User,
@@ -440,9 +441,12 @@ export default function SettingsPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen w-full bg-[#080b14] flex items-center justify-center text-white">
-        <p className="text-xs text-slate-400 tracking-wider">กำลังโหลดหน้าตั้งค่า...</p>
-      </div>
+      <AxonLoader
+        fullScreen
+        size="lg"
+        accent={isManager ? 'rose' : 'sky'}
+        label="กำลังโหลดหน้าตั้งค่า..."
+      />
     );
   }
 

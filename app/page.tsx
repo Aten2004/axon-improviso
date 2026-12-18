@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { generateBandInviteCode } from '@/lib/inviteCode';
+import AxonLoader from '@/components/AxonLoader';
 
 const INSTRUMENT_OPTIONS = [
   'กลองชุด (Drums)',
@@ -354,12 +355,12 @@ export default function LandingAuthPage() {
 
   if (checkingSession) {
     return (
-      <div className="min-h-screen w-full bg-[#08090D] flex flex-col items-center justify-center text-white">
-        <div className="w-12 h-12 border-3 border-[#FF2E63] border-t-transparent rounded-full animate-spin mb-4" />
-        <p className="text-xs text-slate-400 tracking-wide">
-          กำลังเตรียมระบบห้องซ้อมดนตรี...
-        </p>
-      </div>
+      <AxonLoader
+        fullScreen
+        size="lg"
+        accent="brand"
+        label="กำลังเตรียมระบบห้องซ้อมดนตรี..."
+      />
     );
   }
 

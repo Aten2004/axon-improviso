@@ -4,6 +4,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import KeySelector from '@/components/KeySelector';
+import AxonLoader from '@/components/AxonLoader';
 import { normalizeKeyId } from '@/lib/musicKeys';
 import { triggerSongSeparation } from '@/lib/api';
 import { useRouter } from 'next/navigation';
@@ -827,9 +828,12 @@ export default function SongsPage() {
 
         {/* รายการเพลง */}
         {loading ? (
-          <div className="p-12 text-center flex flex-col items-center justify-center">
-            <Loader2 className={`w-7 h-7 ${roleTheme.spinner} animate-spin mb-3`} />
-            <p className="text-xs text-slate-400">กำลังดึงข้อมูลคลังเพลง...</p>
+          <div className="py-12 flex justify-center">
+            <AxonLoader
+              size="md"
+              accent={isManager ? 'rose' : 'sky'}
+              label="กำลังดึงข้อมูลคลังเพลง..."
+            />
           </div>
         ) : filteredSongs.length === 0 ? (
           <div 

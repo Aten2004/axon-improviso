@@ -5,6 +5,7 @@ import { useTour } from '@/components/TourProvider';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 import SmartHighlightsModal from '@/components/SmartHighlightsModal';
+import AxonLoader from '@/components/AxonLoader';
 import { normalizeKeyId } from '@/lib/musicKeys';
 import { useRouter, useSearchParams } from 'next/navigation';
 import DetailedAnalysisView from '@/components/DetailedAnalysisView';
@@ -1496,9 +1497,12 @@ function PracticeStackContent() {
         </div>
 
         {loading ? (
-          <div className="p-12 text-center flex flex-col items-center justify-center">
-            <Loader2 className={`w-7 h-7 ${roleTheme.spinner} animate-spin mb-3`} />
-            <p className="text-xs text-slate-400">กำลังโหลดข้อมูลการซ้อม...</p>
+          <div className="py-12 flex justify-center">
+            <AxonLoader
+              size="md"
+              accent={isManager ? 'rose' : 'sky'}
+              label="กำลังโหลดข้อมูลการซ้อม..."
+            />
           </div>
         ) : !selectedSession ? (
           <div
@@ -2645,9 +2649,11 @@ export default function PracticeStackPage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen w-full bg-[#080d1a] flex items-center justify-center text-white">
-          <Loader2 className="w-8 h-8 text-rose-500 animate-spin mb-3" />
-        </div>
+        <AxonLoader
+          fullScreen
+          size="lg"
+          label="กำลังโหลดหน้าผลวิเคราะห์..."
+        />
       }
     >
       <PracticeStackContent />

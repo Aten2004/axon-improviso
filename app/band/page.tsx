@@ -4,6 +4,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
+import AxonLoader from '@/components/AxonLoader';
 import {
   Users,
   Send,
@@ -888,12 +889,12 @@ export default function BandOverviewPage() {
 
   if (roleLoading) {
     return (
-      <div className="min-h-screen w-full bg-[#080d1a] flex flex-col items-center justify-center text-white">
-        <Loader2 className={`w-8 h-8 ${roleTheme.spinner} animate-spin mb-3`} />
-        <p className="text-xs text-slate-400 tracking-wider">
-          กำลังโหลดข้อมูลวงดนตรี...
-        </p>
-      </div>
+      <AxonLoader
+        fullScreen
+        size="lg"
+        accent={isManager ? 'rose' : 'sky'}
+        label="กำลังโหลดข้อมูลวงดนตรี..."
+      />
     );
   }
 

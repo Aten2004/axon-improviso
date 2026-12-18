@@ -20,3 +20,74 @@ body {
   font-family: var(--font-geist-sans), Arial, Helvetica, sans-serif;
   overscroll-behavior-y: none;
 }
+
+@keyframes axon-trace {
+  0% {
+    stroke-dashoffset: 100;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes axon-trace-reverse {
+  0% {
+    stroke-dashoffset: 0;
+  }
+  100% {
+    stroke-dashoffset: 100;
+  }
+}
+
+@keyframes axon-core-pulse {
+  0%,
+  100% {
+    transform: scale(0.92);
+    opacity: 0.78;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+@keyframes axon-glow-breathe {
+  0%,
+  100% {
+    opacity: 0.45;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 0.85;
+    transform: scale(1.06);
+  }
+}
+
+.axon-trace-line {
+  stroke-dasharray: 34 66;
+  animation: axon-trace 1.65s linear infinite;
+}
+
+.axon-trace-line-rev {
+  stroke-dasharray: 28 72;
+  animation: axon-trace-reverse 2.1s linear infinite;
+}
+
+.axon-core-pulse {
+  transform-origin: 50px 48px;
+  animation: axon-core-pulse 1.8s ease-in-out infinite;
+}
+
+.axon-glow-breathe {
+  animation: axon-glow-breathe 2.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .axon-trace-line,
+  .axon-trace-line-rev,
+  .axon-core-pulse,
+  .axon-glow-breathe {
+    animation: none;
+    stroke-dasharray: none;
+  }
+}

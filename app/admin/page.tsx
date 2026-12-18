@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import type { AdminOverviewPayload } from '@/lib/adminTypes';
+import AxonLoader from '@/components/AxonLoader';
 
 type AdminTab = 'overview' | 'features' | 'pricing' | 'users' | 'system';
 type ChartMetricKey = 'sessions' | 'songs' | 'newUsers' | 'events';
@@ -324,10 +325,12 @@ export default function AdminDashboardPage() {
 
   if (loading) {
     return (
-      <div className="min-h-screen bg-[#080d1a] text-white flex flex-col items-center justify-center p-6">
-        <Loader2 className="w-8 h-8 text-sky-400 animate-spin mb-3" />
-        <p className="text-sm text-slate-300">กำลังรวบรวมสถิติและข้อมูลวิเคราะห์ระบบ...</p>
-      </div>
+      <AxonLoader
+        fullScreen
+        size="lg"
+        accent="sky"
+        label="กำลังรวบรวมสถิติและข้อมูลวิเคราะห์ระบบ..."
+      />
     );
   }
 

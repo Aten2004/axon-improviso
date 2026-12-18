@@ -5,6 +5,7 @@ import TopHeader from '@/components/TopHeader';
 import BottomNav from '@/components/BottomNav';
 // import OnboardingModal from '@/components/OnboardingModal';
 import KeySelector from '@/components/KeySelector';
+import AxonLoader from '@/components/AxonLoader';
 import { normalizeKeyId } from '@/lib/musicKeys';
 import { triggerSessionAnalysis } from '@/lib/api';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -1385,12 +1386,13 @@ function PracticeContent() {
 
       {/* หน้าต่างกำลังอัปโหลด */}
       {isUploading && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center">
-          <Loader2 className={`w-9 h-9 ${roleTheme.spinner} animate-spin mb-3`} />
-          <p className="text-sm font-semibold text-white">{uploadProgressText}</p>
-          <span className="text-xs text-slate-400 mt-1 font-mono">
-            กรุณาอย่าเพิ่งปิดหน้าต่างเว็บ
-          </span>
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col items-center justify-center p-6">
+          <AxonLoader
+            size="md"
+            accent={isManager ? 'rose' : 'sky'}
+            label={uploadProgressText || 'กำลังอัปโหลดไฟล์...'}
+            sublabel="กรุณาอย่าเพิ่งปิดหน้าต่างเว็บ"
+          />
         </div>
       )}
 
@@ -1403,9 +1405,11 @@ export default function PracticePage() {
   return (
     <Suspense
       fallback={
-        <div className="min-h-screen w-full bg-[#080d1a] flex items-center justify-center text-white">
-          <Loader2 className="w-8 h-8 text-rose-500 animate-spin mb-3" />
-        </div>
+        <AxonLoader
+          fullScreen
+          size="lg"
+          label="กำลังเตรียมห้องซ้อม..."
+        />
       }
     >
       <PracticeContent />
