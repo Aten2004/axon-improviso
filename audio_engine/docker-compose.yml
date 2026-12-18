@@ -1,0 +1,10 @@
+services:
+  audio-engine:
+    build: .
+    container_name: axon-audio-engine
+    env_file:
+      - .env
+    ports:
+      - "8000:8000"
+    restart: unless-stopped
+    mem_limit: 2g

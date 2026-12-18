@@ -16,6 +16,7 @@ import {
   Headphones,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
+import { generateBandInviteCode } from '@/lib/inviteCode';
 
 const INSTRUMENT_OPTIONS = [
   'กลองชุด (Drums)',
@@ -233,7 +234,7 @@ export default function LandingAuthPage() {
           if (!userId) throw new Error('ไม่สามารถสร้างบัญชีผู้ใช้ได้ กรุณาลองใหม่อีกครั้ง');
 
           if (registerRole === 'Band Manager') {
-            const newInviteCode = `AXON-${Math.floor(1000 + Math.random() * 9000)}`;
+            const newInviteCode = generateBandInviteCode();
             const { data: createdBand, error: createBandError } = await supabase
               .from('bands')
               .insert({

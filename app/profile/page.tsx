@@ -23,6 +23,7 @@ import {
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
 import { useTour } from '@/components/TourProvider';
+import { generateBandInviteCode } from '@/lib/inviteCode';
 
 const USER_ROLE_OPTIONS = [
   'กลองชุด (Drums)',
@@ -292,7 +293,7 @@ export default function SettingsPage() {
       } = await supabase.auth.getUser();
       if (!user) throw new Error('กรุณาเข้าสู่ระบบก่อนสร้างวง');
 
-      const newInviteCode = `AXON-${Math.floor(1000 + Math.random() * 9000)}`;
+      const newInviteCode = generateBandInviteCode();
 
       const { data: createdBand, error: createError } = await supabase
         .from('bands')

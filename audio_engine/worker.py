@@ -1,9 +1,11 @@
 import os
 import re
 import io
+import hmac
 import time
 import threading
 import tempfile
+from datetime import datetime, timezone, timedelta
 import requests
 import numpy as np
 import scipy.signal as signal
@@ -46,6 +48,17 @@ supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
 TARGET_SR = 22050
 HOP_LENGTH = 512
 STORAGE_BUCKET = "song-references"
+STEM_AUDIO_FORMAT = os.environ.get("STEM_AUDIO_FORMAT", "mp3").strip().lower()
+STEM_MP3_BITRATE = os.environ.get("STEM_MP3_BITRATE", "192k").strip()
+MAX_MEDIA_BYTES = int(os.environ.get("MAX_MEDIA_BYTES", str(100 * 1024 * 1024)))
+MAX_AUDIO_DURATION_SEC = float(os.environ.get("MAX_AUDIO_DURATION_SEC", "600"))
+AUDIO_ENGINE_SECRET = os.environ.get("AUDIO_ENGINE_SECRET", "").strip()
+CORS_ALLOW_ORIGINS = [
+    o.strip() for o in os.environ.get("CORS_ALLOW_ORIGINS", "*").split(",") if o.strip()
+] or ["*"]
+ENGINE_PORT = int(os.environ.get("PORT", "8000"))
+FEATURE_CACHE_DIR = os.path.join(tempfile.gettempdir(), "axon_feature_cache")
+
 FAILED_SONG_IDS = set()
 FAILED_SESSION_IDS = set()
 PROCESSING_LOCK = threading.Lock()
@@ -147,32 +160,118 @@ def convert_to_standard_wav(input_path: str, sample_rate: int = TARGET_SR) -> st
         err_tail = (result.stderr or "").strip().splitlines()[-3:]
         raise RuntimeError(f"FFmpeg conversion failed: {' | '.join(err_tail)}")
 
+    try:
+        info = sf.info(out_wav_path)
+        if info.duration > MAX_AUDIO_DURATION_SEC:
+            raise ValueError(
+                f"ความยาวไฟล์เกินขีดจำกัด ({int(MAX_AUDIO_DURATION_SEC // 60)} นาที)"
+            )
+    except ValueError:
+        if os.path.exists(out_wav_path):
+            try:
+                os.remove(out_wav_path)
+            except Exception:
+                pass
+        raise
+    except Exception:
+        pass
+
     return out_wav_path
 
 
 def download_audio_to_temp_file(url: str) -> str:
-    """ดาวน์โหลดไฟล์จาก URL และบังคับแปลงเป็น Standard PCM WAV ทุกครั้ง"""
+    """ดาวน์โหลดไฟล์จาก URL แบบ stream พร้อมจำกัดขนาดและแปลงเป็น Standard PCM WAV"""
     headers = {"User-Agent": "AXON-Audio-Engine/4.1"}
-    resp = requests.get(url, headers=headers, timeout=120)
-    if resp.status_code != 200:
-        raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP {resp.status_code})")
-
-    if not resp.content or len(resp.content) < 256:
-        raise ValueError("ไฟล์ที่ดาวน์โหลดว่างเปล่าหรือเสียหาย")
-
     tmp_raw = tempfile.NamedTemporaryFile(suffix=".raw_media", delete=False)
     raw_path = tmp_raw.name
     try:
-        tmp_raw.write(resp.content)
+        total_bytes = 0
+        with requests.get(url, headers=headers, timeout=(15, 120), stream=True) as resp:
+            if resp.status_code != 200:
+                raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP {resp.status_code})")
+
+            content_len = resp.headers.get("Content-Length")
+            if content_len and content_len.isdigit() and int(content_len) > MAX_MEDIA_BYTES:
+                raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
+
+            for chunk in resp.iter_content(chunk_size=65536):
+                if not chunk:
+                    continue
+                total_bytes += len(chunk)
+                if total_bytes > MAX_MEDIA_BYTES:
+                    raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
+                tmp_raw.write(chunk)
+
+        if total_bytes < 256:
+            raise ValueError("ไฟล์ที่ดาวน์โหลดว่างเปล่าหรือเสียหาย")
+
         tmp_raw.flush()
         tmp_raw.close()
         return convert_to_standard_wav(raw_path, sample_rate=TARGET_SR)
     finally:
+        try:
+            if not tmp_raw.closed:
+                tmp_raw.close()
+        except Exception:
+            pass
         if os.path.exists(raw_path):
             try:
                 os.remove(raw_path)
             except Exception:
                 pass
+
+
+def encode_audio_stem(audio_data: np.ndarray, sr: int = TARGET_SR) -> tuple[bytes, str, str]:
+    """เข้ารหัสแทร็กเสียงแยกเครื่องดนตรีเป็น MP3 (หรือ WAV fallback) ก่อนอัปโหลด"""
+    if STEM_AUDIO_FORMAT == "mp3":
+        fd_wav, tmp_wav = tempfile.mkstemp(suffix=".wav")
+        os.close(fd_wav)
+        fd_mp3, tmp_mp3 = tempfile.mkstemp(suffix=".mp3")
+        os.close(fd_mp3)
+        try:
+            sf.write(tmp_wav, audio_data, sr, format="WAV")
+            ffmpeg_exe = imageio_ffmpeg.get_ffmpeg_exe()
+            cmd = [
+                ffmpeg_exe,
+                "-y",
+                "-i",
+                tmp_wav,
+                "-codec:a",
+                "libmp3lame",
+                "-b:a",
+                STEM_MP3_BITRATE,
+                "-ar",
+                str(sr),
+                "-ac",
+                "1",
+                tmp_mp3,
+            ]
+            result = subprocess.run(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                encoding="utf-8",
+                errors="replace",
+            )
+            if result.returncode != 0:
+                err_tail = (result.stderr or "").strip().splitlines()[-3:]
+                raise RuntimeError(f"FFmpeg MP3 encode failed: {' | '.join(err_tail)}")
+            with open(tmp_mp3, "rb") as f:
+                return f.read(), "mp3", "audio/mpeg"
+        finally:
+            for p in (tmp_wav, tmp_mp3):
+                if os.path.exists(p):
+                    try:
+                        os.remove(p)
+                    except Exception:
+                        pass
+
+    track_buffer = io.BytesIO()
+    sf.write(track_buffer, audio_data, sr, format="WAV")
+    track_buffer.seek(0)
+    data = track_buffer.read()
+    track_buffer.close()
+    return data, "wav", "audio/wav"
 
 
 def butter_filter(data: np.ndarray, cutoff: float, sr: int, btype: str = 'low', order: int = 4) -> np.ndarray:
@@ -442,6 +541,138 @@ def notify_band_or_creator(
         )
 
 
+def _feature_cache_paths(song_id: str) -> tuple[str, str]:
+    os.makedirs(FEATURE_CACHE_DIR, exist_ok=True)
+    local_path = os.path.join(FEATURE_CACHE_DIR, f"{song_id}.npz")
+    remote_path = f"feature-cache/{song_id}.npz"
+    return local_path, remote_path
+
+
+def save_reference_features_cache(song_id: str, feat: dict) -> None:
+    """บันทึก alignment features ของเพลงต้นฉบับไว้ใน local cache และ Supabase Storage"""
+    if not song_id or not feat:
+        return
+    local_path, remote_path = _feature_cache_paths(song_id)
+    try:
+        np.savez_compressed(
+            local_path,
+            onset_env=np.asarray(feat["onset_env"], dtype=np.float32),
+            chroma=np.asarray(feat["chroma"], dtype=np.float32),
+            rms_perc=np.asarray(feat["rms_perc"], dtype=np.float32),
+            rms_harm=np.asarray(feat["rms_harm"], dtype=np.float32),
+            rms_kick=np.asarray(feat["rms_kick"], dtype=np.float32),
+            rms_hihat=np.asarray(feat["rms_hihat"], dtype=np.float32),
+            leading_trim_sec=np.float64(feat["leading_trim_sec"]),
+            raw_duration_sec=np.float64(feat["raw_duration_sec"]),
+        )
+        with open(local_path, "rb") as f:
+            supabase.storage.from_(STORAGE_BUCKET).upload(
+                remote_path,
+                f.read(),
+                file_options={"content-type": "application/octet-stream", "x-upsert": "true"},
+            )
+    except Exception as err:
+        print(f"⚠️ บันทึก feature cache ไม่สำเร็จ ({song_id[:8]}): {err}")
+
+
+def load_reference_features_cache(song_id: str) -> dict | None:
+    """โหลด alignment features ของเพลงต้นฉบับจาก local cache หรือ Supabase Storage"""
+    if not song_id:
+        return None
+    local_path, remote_path = _feature_cache_paths(song_id)
+    try:
+        if not os.path.exists(local_path):
+            blob = supabase.storage.from_(STORAGE_BUCKET).download(remote_path)
+            if not blob:
+                return None
+            with open(local_path, "wb") as f:
+                f.write(blob)
+
+        with np.load(local_path, allow_pickle=False) as data:
+            return {
+                "onset_env": data["onset_env"],
+                "chroma": data["chroma"],
+                "rms_perc": data["rms_perc"],
+                "rms_harm": data["rms_harm"],
+                "rms_kick": data["rms_kick"],
+                "rms_hihat": data["rms_hihat"],
+                "leading_trim_sec": float(data["leading_trim_sec"]),
+                "raw_duration_sec": float(data["raw_duration_sec"]),
+            }
+    except Exception:
+        return None
+
+
+def claim_song_for_separation(song_id: str) -> bool:
+    """จองงานแยกเสียงเพลงแบบ atomic เพื่อป้องกันหลาย Worker ทำซ้ำ"""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        res = (
+            supabase.table("songs")
+            .update({"reference_status": "processing", "updated_at": now_iso})
+            .eq("id", song_id)
+            .eq("reference_status", "pending_separation")
+            .execute()
+        )
+        return bool(res.data)
+    except Exception:
+        try:
+            res = (
+                supabase.table("songs")
+                .update({"reference_status": "processing"})
+                .eq("id", song_id)
+                .eq("reference_status", "pending_separation")
+                .execute()
+            )
+            return bool(res.data)
+        except Exception:
+            return False
+
+
+def claim_session_for_analysis(session_id: str) -> bool:
+    """จองงานวิเคราะห์รอบซ้อมแบบ atomic เพื่อป้องกันหลาย Worker ทำซ้ำ"""
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        res = (
+            supabase.table("practice_sessions")
+            .update({"status": "processing", "updated_at": now_iso})
+            .eq("id", session_id)
+            .eq("status", "pending_analysis")
+            .execute()
+        )
+        return bool(res.data)
+    except Exception:
+        try:
+            res = (
+                supabase.table("practice_sessions")
+                .update({"status": "processing"})
+                .eq("id", session_id)
+                .eq("status", "pending_analysis")
+                .execute()
+            )
+            return bool(res.data)
+        except Exception:
+            return False
+
+
+def recover_stale_jobs(stale_minutes: int = 15) -> None:
+    """กู้คืนงานที่ค้างสถานะ processing เกินเวลาที่กำหนดให้กลับเข้าคิว"""
+    cutoff_iso = (datetime.now(timezone.utc) - timedelta(minutes=stale_minutes)).isoformat()
+    now_iso = datetime.now(timezone.utc).isoformat()
+    try:
+        supabase.table("songs").update(
+            {"reference_status": "pending_separation", "updated_at": now_iso}
+        ).eq("reference_status", "processing").lt("updated_at", cutoff_iso).execute()
+    except Exception:
+        pass
+    try:
+        supabase.table("practice_sessions").update(
+            {"status": "pending_analysis", "updated_at": now_iso}
+        ).eq("status", "processing").lt("updated_at", cutoff_iso).execute()
+    except Exception:
+        pass
+
+
 # ==============================================================================
 # 5. กระบวนการแยกเสียงเพลงต้นฉบับ (Songs Reference Separation + Key Detection)
 # ==============================================================================
@@ -451,7 +682,7 @@ def process_song_separation(song: dict):
     raw_title = song.get("title") or "เพลงต้นฉบับ"
     band_id = song.get("band_id") or "common"
 
-    if song.get("reference_status") == "separated" and song.get("separated_tracks"):
+    if song.get("reference_status") == "separated" and (song.get("stems") or song.get("separated_tracks")):
         print(f"⏭️ เพลง \"{raw_title}\" ({song_id[:8]}) แยกเสียงไว้เรียบร้อยแล้ว ข้ามการแยกซ้ำ")
         return
 
@@ -473,32 +704,31 @@ def process_song_separation(song: dict):
         key_info = detect_key_multi_stem(stems, source_type="studio", temp_file_path=temp_path)
         print(f"🎹 ตรวจพบคีย์เพลงต้นฉบับ: {key_info['display_key']} (Confidence: {key_info['confidence']})")
 
+        ref_feat = extract_alignment_features(stems, HOP_LENGTH)
+        save_reference_features_cache(song_id, ref_feat)
+
         tracks = {
-            f"{song_slug}_1_original.wav": stems["1_original"],
-            f"{song_slug}_2_harmonic.wav": stems["2_harmonic"],
-            f"{song_slug}_3_percussive.wav": stems["3_percussive"],
-            f"{song_slug}_4_kick_low.wav": stems["4_kick_low"],
-            f"{song_slug}_5_hihat_high.wav": stems["5_hihat_high"],
-            f"{song_slug}_6_vocal_mid.wav": stems["6_vocal_mid"],
-            f"{song_slug}_7_backing_side.wav": stems["7_backing_side"],
+            "1_original": stems["1_original"],
+            "2_harmonic": stems["2_harmonic"],
+            "3_percussive": stems["3_percussive"],
+            "4_kick_low": stems["4_kick_low"],
+            "5_hihat_high": stems["5_hihat_high"],
+            "6_vocal_mid": stems["6_vocal_mid"],
+            "7_backing_side": stems["7_backing_side"],
         }
 
         uploaded_urls = {}
-        for filename, audio_data in tracks.items():
-            track_buffer = io.BytesIO()
-            sf.write(track_buffer, audio_data, TARGET_SR, format='WAV')
-            track_buffer.seek(0)
-
+        for short_key, audio_data in tracks.items():
+            encoded_bytes, ext, content_type = encode_audio_stem(audio_data, TARGET_SR)
+            filename = f"{song_slug}_{short_key}.{ext}"
             storage_path = f"separated/{band_id}/{song_slug}/{filename}"
             supabase.storage.from_(STORAGE_BUCKET).upload(
                 storage_path,
-                track_buffer.read(),
-                file_options={"content-type": "audio/wav", "x-upsert": "true"},
+                encoded_bytes,
+                file_options={"content-type": content_type, "x-upsert": "true"},
             )
-            track_buffer.close()
 
             public_url = supabase.storage.from_(STORAGE_BUCKET).get_public_url(storage_path)
-            short_key = filename.replace(f"{song_slug}_", "").replace(".wav", "")
             uploaded_urls[short_key] = public_url
 
         existing_key = (song.get("key_signature") or "").strip()
@@ -506,6 +736,8 @@ def process_song_separation(song: dict):
 
         update_payload = {
             "reference_status": "separated",
+            "stems": uploaded_urls,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
         }
         if not user_already_set_key:
             update_payload["key_root"] = key_info["root"]
@@ -514,12 +746,11 @@ def process_song_separation(song: dict):
             print(f"🔒 คงคีย์ที่ผู้ใช้เลือกไว้: {existing_key} (ไม่เขียนทับด้วย {key_info['display_key']})")
 
         try:
-            supabase.table("songs").update({
-                **update_payload,
-                "separated_tracks": uploaded_urls,
-            }).eq("id", song_id).execute()
-        except Exception:
             supabase.table("songs").update(update_payload).eq("id", song_id).execute()
+        except Exception as db_err:
+            print(f"⚠️ อัปเดตคอลัมน์ updated_at ใน songs ไม่สำเร็จ ({db_err}) กำลังลองอัปเดตเฉพาะข้อมูลหลัก...")
+            fallback_payload = {k: v for k, v in update_payload.items() if k != "updated_at"}
+            supabase.table("songs").update(fallback_payload).eq("id", song_id).execute()
 
         print(f"🎉 แยกเสียง 7 แทร็กเพลง \"{raw_title}\" สำเร็จ!")
 
@@ -698,16 +929,20 @@ def evaluate_onset_matching(ref_times, prac_times, tolerance_sec=0.100) -> dict:
 
 
 def analyze_practice_against_reference(
-    ref_stems: dict,
+    ref_stems: dict | None,
     prac_stems: dict,
     bpm: float,
     ref_key_str: str,
     prac_key_info: dict,
     sr: int = TARGET_SR,
     hop_length: int = HOP_LENGTH,
+    ref_feat: dict | None = None,
 ) -> dict:
     frame_time = hop_length / sr
-    ref_feat = extract_alignment_features(ref_stems, hop_length)
+    if ref_feat is None:
+        if ref_stems is None:
+            raise ValueError("ต้องระบุ ref_stems หรือ ref_feat อย่างน้อยหนึ่งค่า")
+        ref_feat = extract_alignment_features(ref_stems, hop_length)
     prac_feat = extract_alignment_features(prac_stems, hop_length)
 
     env_ref, chr_ref = ref_feat["onset_env"], ref_feat["chroma"]
@@ -1226,22 +1461,41 @@ def process_practice_session(session: dict):
 
         if song_data and song_data.get("reference_audio_url"):
             if song_data.get("reference_status") != "separated":
-                process_song_separation(song_data)
+                if song_data.get("reference_status") == "pending_separation":
+                    if claim_song_for_separation(song_id):
+                        process_song_separation(song_data)
+                elif song_data.get("reference_status") != "processing":
+                    process_song_separation(song_data)
                 res_song = supabase.table("songs").select("*").eq("id", song_id).maybe_single().execute()
                 song_data = res_song.data or song_data
                 ref_key_str = song_data.get("key_signature") or ref_key_str
 
-            print("⏳ ขั้นที่ 3: โหลดแทร็กเพลงต้นฉบับและเปรียบเทียบจังหวะ/คีย์ (FFT + Bounded DTW)...")
-            ref_temp = download_audio_to_temp_file(song_data["reference_audio_url"])
-            ref_stems = separate_audio_7_stems(ref_temp, sr=TARGET_SR)
+            cached_ref_feat = load_reference_features_cache(song_id)
+            if cached_ref_feat is not None:
+                print("⚡ ขั้นที่ 3: โหลด Feature Cache เพลงต้นฉบับและเปรียบเทียบจังหวะ/คีย์ (FFT + Bounded DTW)...")
+                analysis = analyze_practice_against_reference(
+                    ref_stems=None,
+                    prac_stems=prac_stems,
+                    bpm=bpm,
+                    ref_key_str=ref_key_str,
+                    prac_key_info=prac_key_info,
+                    ref_feat=cached_ref_feat,
+                )
+            else:
+                print("⏳ ขั้นที่ 3: โหลดแทร็กเพลงต้นฉบับและเปรียบเทียบจังหวะ/คีย์ (FFT + Bounded DTW)...")
+                ref_temp = download_audio_to_temp_file(song_data["reference_audio_url"])
+                ref_stems = separate_audio_7_stems(ref_temp, sr=TARGET_SR)
+                ref_feat = extract_alignment_features(ref_stems, HOP_LENGTH)
+                save_reference_features_cache(song_id, ref_feat)
 
-            analysis = analyze_practice_against_reference(
-                ref_stems=ref_stems,
-                prac_stems=prac_stems,
-                bpm=bpm,
-                ref_key_str=ref_key_str,
-                prac_key_info=prac_key_info,
-            )
+                analysis = analyze_practice_against_reference(
+                    ref_stems=None,
+                    prac_stems=prac_stems,
+                    bpm=bpm,
+                    ref_key_str=ref_key_str,
+                    prac_key_info=prac_key_info,
+                    ref_feat=ref_feat,
+                )
         else:
             print("⏳ ขั้นที่ 3: วิเคราะห์รอบซ้อมอิสระเทียบกับ BPM และคีย์เป้าหมาย...")
             analysis = analyze_practice_solo(
@@ -1296,7 +1550,7 @@ def process_practice_session(session: dict):
             "charts": analysis.get("charts"),
         }
 
-        supabase.table("practice_sessions").update({
+        session_update = {
             "accuracy": analysis["accuracy_score"],
             "accuracy_score": analysis["accuracy_score"],
             "bpm_stability": analysis["bpm_stability"],
@@ -1304,7 +1558,13 @@ def process_practice_session(session: dict):
             "flagged_errors_count": len(analysis["highlights"]),
             "warping_path_json": telemetry_json,
             "status": "completed",
-        }).eq("id", session_id).execute()
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            supabase.table("practice_sessions").update(session_update).eq("id", session_id).execute()
+        except Exception:
+            session_update.pop("updated_at", None)
+            supabase.table("practice_sessions").update(session_update).eq("id", session_id).execute()
 
         print(
             f"✅ วิเคราะห์เสร็จสมบูรณ์! Accuracy: {analysis['accuracy_score']}% | "
@@ -1359,10 +1619,16 @@ def process_practice_session(session: dict):
 def mark_session_failed(session_id: str, reason: str = "", session: dict | None = None):
     FAILED_SESSION_IDS.add(session_id)
     try:
-        supabase.table("practice_sessions").update({
+        fail_payload = {
             "status": "failed",
             "warping_path_json": {"error": reason},
-        }).eq("id", session_id).execute()
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        try:
+            supabase.table("practice_sessions").update(fail_payload).eq("id", session_id).execute()
+        except Exception:
+            fail_payload.pop("updated_at", None)
+            supabase.table("practice_sessions").update(fail_payload).eq("id", session_id).execute()
 
         if session and session.get("user_id"):
             session_title = session.get("title") or session.get("session_title") or "รอบซ้อม"
@@ -1383,18 +1649,25 @@ def mark_session_failed(session_id: str, reason: str = "", session: dict | None 
 # ==============================================================================
 def background_queue_loop():
     print("🔄 [Background Queue Worker] เริ่มเฝ้าติดตามคิวเพลงและรอบซ้อมจาก Supabase...")
+    last_stale_check = 0.0
     while True:
         try:
+            now_mono = time.monotonic()
+            if now_mono - last_stale_check >= 300.0:
+                recover_stale_jobs()
+                last_stale_check = now_mono
+
             with PROCESSING_LOCK:
                 song_res = (
                     supabase.table("songs")
                     .select("*")
                     .eq("reference_status", "pending_separation")
+                    .order("created_at", desc=False)
                     .limit(1)
                     .execute()
                 )
                 songs = [s for s in (song_res.data or []) if s["id"] not in FAILED_SONG_IDS]
-                if songs:
+                if songs and claim_song_for_separation(songs[0]["id"]):
                     process_song_separation(songs[0])
                     continue
 
@@ -1402,11 +1675,12 @@ def background_queue_loop():
                     supabase.table("practice_sessions")
                     .select("*")
                     .eq("status", "pending_analysis")
+                    .order("created_at", desc=False)
                     .limit(1)
                     .execute()
                 )
                 sessions = [s for s in (sess_res.data or []) if s["id"] not in FAILED_SESSION_IDS]
-                if sessions:
+                if sessions and claim_session_for_analysis(sessions[0]["id"]):
                     process_practice_session(sessions[0])
                     continue
 
@@ -1421,25 +1695,34 @@ def start_engine():
     print("   A.X.O.N. Improviso — Smart Audio Analysis Engine V4.1")
     print(f"   • Key Engine (Live)   : {'Essentia HPCP + Tonnetz' if HAS_ESSENTIA else 'HPCP Tuning-Compensated + Tonnetz (Win11 Ready)'}")
     print("   • Key Engine (Studio) : Tonnetz Multi-Stem (100% Benchmark)")
+    print(f"   • Stem Output Format  : {STEM_AUDIO_FORMAT.upper()} ({STEM_MP3_BITRATE if STEM_AUDIO_FORMAT == 'mp3' else 'PCM'})")
     print("   • Pipeline            : Mandatory FFmpeg PCM -> 7-Stem -> Sync -> Band-Tagged Highlights")
+    if not AUDIO_ENGINE_SECRET:
+        print("   ⚠️ Warning            : AUDIO_ENGINE_SECRET is NOT set — API trigger endpoints are unprotected")
     print("==============================================================\n")
 
+    recover_stale_jobs()
     worker_thread = threading.Thread(target=background_queue_loop, daemon=True)
     worker_thread.start()
 
     try:
         import uvicorn
-        from fastapi import FastAPI, BackgroundTasks
+        from fastapi import FastAPI, BackgroundTasks, Header, HTTPException, Depends
         from fastapi.middleware.cors import CORSMiddleware
         from pydantic import BaseModel
+
+        def verify_engine_secret(x_engine_secret: str | None = Header(default=None)):
+            if AUDIO_ENGINE_SECRET:
+                if not x_engine_secret or not hmac.compare_digest(x_engine_secret, AUDIO_ENGINE_SECRET):
+                    raise HTTPException(status_code=401, detail="Unauthorized")
 
         app = FastAPI(title="A.X.O.N. Improviso Audio Engine")
         app.add_middleware(
             CORSMiddleware,
-            allow_origins=["*"],
-            allow_credentials=True,
-            allow_methods=["*"],
-            allow_headers=["*"],
+            allow_origins=CORS_ALLOW_ORIGINS,
+            allow_credentials=False,
+            allow_methods=["GET", "POST", "OPTIONS"],
+            allow_headers=["Content-Type", "X-Engine-Secret"],
         )
 
         class TriggerPayload(BaseModel):
@@ -1447,29 +1730,36 @@ def start_engine():
 
         @app.get("/health")
         def health_check():
-            return {"status": "online", "essentia": HAS_ESSENTIA}
+            return {
+                "status": "online",
+                "essentia": HAS_ESSENTIA,
+                "stem_format": STEM_AUDIO_FORMAT,
+                "auth_enabled": bool(AUDIO_ENGINE_SECRET),
+            }
 
-        @app.post("/api/process-session")
+        @app.post("/api/process-session", dependencies=[Depends(verify_engine_secret)])
         def trigger_session(payload: TriggerPayload, bg: BackgroundTasks):
             def _run():
                 with PROCESSING_LOCK:
-                    res = supabase.table("practice_sessions").select("*").eq("id", payload.id).maybe_single().execute()
-                    if res.data and res.data.get("status") == "pending_analysis":
-                        process_practice_session(res.data)
+                    if claim_session_for_analysis(payload.id):
+                        res = supabase.table("practice_sessions").select("*").eq("id", payload.id).maybe_single().execute()
+                        if res.data:
+                            process_practice_session(res.data)
             bg.add_task(_run)
             return {"queued": True, "session_id": payload.id}
 
-        @app.post("/api/process-song")
+        @app.post("/api/process-song", dependencies=[Depends(verify_engine_secret)])
         def trigger_song(payload: TriggerPayload, bg: BackgroundTasks):
             def _run():
                 with PROCESSING_LOCK:
-                    res = supabase.table("songs").select("*").eq("id", payload.id).maybe_single().execute()
-                    if res.data:
-                        process_song_separation(res.data)
+                    if claim_song_for_separation(payload.id):
+                        res = supabase.table("songs").select("*").eq("id", payload.id).maybe_single().execute()
+                        if res.data:
+                            process_song_separation(res.data)
             bg.add_task(_run)
             return {"queued": True, "song_id": payload.id}
 
-        uvicorn.run(app, host="0.0.0.0", port=8000, log_level="warning")
+        uvicorn.run(app, host="0.0.0.0", port=ENGINE_PORT, log_level="warning")
     except ImportError:
         while True:
             time.sleep(5)

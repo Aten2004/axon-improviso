@@ -463,6 +463,9 @@ function PracticeContent() {
         if (ext) fileExtension = ext;
       } else if (mediaBlob.type) {
         if (mediaBlob.type.includes('mp4')) fileExtension = 'mp4';
+        else if (mediaBlob.type.includes('m4a') || mediaBlob.type.includes('aac'))
+          fileExtension = 'm4a';
+        else if (mediaBlob.type.includes('ogg')) fileExtension = 'ogg';
         else if (mediaBlob.type.includes('mp3') || mediaBlob.type.includes('mpeg'))
           fileExtension = 'mp3';
         else if (mediaBlob.type.includes('wav')) fileExtension = 'wav';
@@ -612,8 +615,9 @@ function PracticeContent() {
               1,
               Math.round((Date.now() - recordingStartTimeRef.current) / 1000)
             );
+            const recordedType = mediaRecorder.mimeType || 'video/webm';
             const blob = new Blob(recordedChunksRef.current, {
-              type: 'video/webm',
+              type: recordedType,
             });
             const previewUrl = URL.createObjectURL(blob);
 
@@ -658,8 +662,9 @@ function PracticeContent() {
               1,
               Math.round((Date.now() - recordingStartTimeRef.current) / 1000)
             );
+            const recordedType = mediaRecorder.mimeType || 'audio/webm';
             const blob = new Blob(recordedChunksRef.current, {
-              type: 'audio/webm',
+              type: recordedType,
             });
             const previewUrl = URL.createObjectURL(blob);
 

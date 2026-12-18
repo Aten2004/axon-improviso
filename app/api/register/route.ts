@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createClient } from '@supabase/supabase-js';
+import { generateBandInviteCode } from '@/lib/inviteCode';
 
 export async function POST(request: Request) {
   try {
@@ -75,24 +76,40 @@ export async function POST(request: Request) {
 
     // 3. กรณีเป็นผู้จัดการวง ให้สร้างวงดนตรีใหม่
     if (role === 'Band Manager') {
-      const newInviteCode = `AXON-${Math.floor(1000 + Math.random() * 9000)}`;
-      const { data: createdBand, error: createBandError } = await supabaseAdmin
-        .from('bands')
-        .insert({
-          name: bandName.trim(),
-          invite_code: newInviteCode,
-          created_by: userId,
-        })
-        .select('id')
-        .single();
+      let createdBandId: string | null = null;
+      let lastBandError: { message: string; code?: string } | null = null;
 
-      if (createBandError) {
+      for (let attempt = 0; attempt < 5; attempt++) {
+        const newInviteCode = generateBandInviteCode();
+        const { data: createdBand, error: createBandError } = await supabaseAdmin
+          .from('bands')
+          .insert({
+            name: bandName.trim(),
+            invite_code: newInviteCode,
+            created_by: userId,
+          })
+          .select('id')
+          .single();
+
+        if (!createBandError && createdBand?.id) {
+          createdBandId = createdBand.id;
+          lastBandError = null;
+          break;
+        }
+
+        lastBandError = createBandError;
+        if (createBandError?.code !== '23505') {
+          break;
+        }
+      }
+
+      if (!createdBandId) {
         return NextResponse.json(
-          { error: `สร้างวงไม่สำเร็จ: ${createBandError.message}` },
+          { error: `สร้างวงไม่สำเร็จ: ${lastBandError?.message || 'เกิดข้อผิดพลาด'}` },
           { status: 500 }
         );
       }
-      targetBandId = createdBand.id;
+      targetBandId = createdBandId;
     }
 
     // 4. บันทึกข้อมูลลงตาราง profiles (รวม active_band_id และเครื่องดนตรีจริง)

@@ -243,7 +243,11 @@ export default function SongsPage() {
 
   // อัปเดตอัตโนมัติระหว่างรอระบบแยกเสียง 7 แทร็ก
   useEffect(() => {
-    const hasPending = songs.some((s) => s.reference_status === 'pending_separation');
+    const hasPending = songs.some(
+      (s) =>
+        s.reference_status === 'pending_separation' ||
+        s.reference_status === 'processing'
+    );
     let timer: NodeJS.Timeout;
     if (hasPending) {
       timer = setInterval(() => {
@@ -643,6 +647,24 @@ export default function SongsPage() {
       }
 
       try {
+        const directPaths = new Set<string>();
+        const stemMap = deletingSong.stems || deletingSong.separated_tracks;
+        if (stemMap) {
+          for (const rawUrl of Object.values(stemMap)) {
+            if (typeof rawUrl === 'string' && rawUrl.includes('/song-references/')) {
+              const parts = rawUrl.split('/song-references/');
+              if (parts.length > 1) {
+                directPaths.add(decodeURIComponent(parts[1].split('?')[0]));
+              }
+            }
+          }
+        }
+        directPaths.add(`feature-cache/${deletingSong.id}.npz`);
+
+        if (directPaths.size > 0) {
+          await supabase.storage.from('song-references').remove(Array.from(directPaths));
+        }
+
         let safeTitle = (deletingSong.title || 'song')
           .replace(/[^a-zA-Z0-9_\-]/g, '_')
           .replace(/_+/g, '_')
@@ -938,7 +960,8 @@ export default function SongsPage() {
 
                       {song.reference_audio_url ? (
                         <div className="flex items-center space-x-1.5 shrink-0">
-                          {song.reference_status === 'pending_separation' ? (
+                          {song.reference_status === 'pending_separation' ||
+                          song.reference_status === 'processing' ? (
                             <span className="text-[10px] px-2 py-0.5 bg-amber-950/80 text-amber-300 border border-amber-800 rounded font-medium flex items-center gap-1">
                               <Loader2 className="w-3 h-3 animate-spin text-amber-400" />
                               <span>กำลังแยก 7 แทร็ก...</span>

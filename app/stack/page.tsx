@@ -126,6 +126,9 @@ interface ManagerCommentItem {
 
 const PLAYBACK_RATES = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 
+const isSessionAnalyzing = (status?: string | null) =>
+  status === 'pending_analysis' || status === 'processing';
+
 const formatKeyThai = (rawKey?: string | null) => {
   if (!rawKey) return '-';
   const norm = normalizeKeyId(rawKey);
@@ -577,7 +580,7 @@ function PracticeStackContent() {
   }, [selectedMemberId, isManager, bandId, urlSessionId, urlMemberId, roleLoading]);
 
   useEffect(() => {
-    if (selectedSession?.status !== 'pending_analysis') return;
+    if (!isSessionAnalyzing(selectedSession?.status)) return;
     const poll = setInterval(() => {
       fetchSessions(true);
     }, 3000);
@@ -1559,7 +1562,7 @@ function PracticeStackContent() {
               </div>
             </div>
 
-            {selectedSession.status === 'pending_analysis' && (
+            {isSessionAnalyzing(selectedSession.status) && (
               <div className="p-4 bg-amber-950/40 border border-amber-800/80 rounded-2xl flex items-center space-x-3">
                 <RefreshCw className="w-5 h-5 text-amber-400 animate-spin shrink-0" />
                 <div>
@@ -2096,7 +2099,7 @@ function PracticeStackContent() {
                   {filteredHighlights.length === 0 ? (
                     <div className="p-6 bg-slate-900/50 border border-slate-800/80 rounded-xl text-center">
                       <p className="text-xs text-slate-400">
-                        {selectedSession.status === 'pending_analysis'
+                        {isSessionAnalyzing(selectedSession.status)
                           ? 'กำลังรอผลการวิเคราะห์...'
                           : 'ไม่พบจุดบกพร่องในหมวดหมู่นี้'}
                       </p>

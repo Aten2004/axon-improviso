@@ -1,4 +1,4 @@
-const AUDIO_ENGINE_BASE = process.env.NEXT_PUBLIC_COLAB_API_URL || '';
+import { supabase } from '@/lib/supabaseClient';
 
 export interface HighlightDetailTelemetry {
   timestamp_str?: string;
@@ -73,40 +73,31 @@ export interface SessionTelemetry {
   error?: string;
 }
 
-function canCallDirectApi(): boolean {
-  if (!AUDIO_ENGINE_BASE) return false;
-  if (
-    typeof window !== 'undefined' &&
-    window.location.protocol === 'https:' &&
-    AUDIO_ENGINE_BASE.startsWith('http://localhost')
-  ) {
-    return false;
+async function postEngineTrigger(endpoint: string, id: string): Promise<void> {
+  try {
+    const {
+      data: { session },
+    } = await supabase.auth.getSession();
+
+    if (!session?.access_token) return;
+
+    await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${session.access_token}`,
+      },
+      body: JSON.stringify({ id }),
+    });
+  } catch {
+    // ปล่อยให้ Background Queue Worker ของ Supabase รับช่วงต่ออัตโนมัติ
   }
-  return true;
 }
 
 export async function triggerSessionAnalysis(sessionId: string): Promise<void> {
-  if (!canCallDirectApi()) return;
-  try {
-    await fetch(`${AUDIO_ENGINE_BASE}/api/process-session`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: sessionId }),
-    });
-  } catch {
-    // ปล่อยให้ Background Queue Worker ของ Supabase รับช่วงต่ออัตโนมัติ
-  }
+  await postEngineTrigger('/api/engine/process-session', sessionId);
 }
 
 export async function triggerSongSeparation(songId: string): Promise<void> {
-  if (!canCallDirectApi()) return;
-  try {
-    await fetch(`${AUDIO_ENGINE_BASE}/api/process-song`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: songId }),
-    });
-  } catch {
-    // ปล่อยให้ Background Queue Worker ของ Supabase รับช่วงต่ออัตโนมัติ
-  }
+  await postEngineTrigger('/api/engine/process-song', songId);
 }
