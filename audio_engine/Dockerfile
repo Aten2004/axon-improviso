@@ -16,7 +16,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt \
     && (pip install --no-cache-dir essentia || true)
 
-COPY worker.py .
+COPY worker.py migrate_to_s3.py ./
 
 RUN useradd --create-home --shell /bin/bash appuser \
     && chown -R appuser:appuser /app
