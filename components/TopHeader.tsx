@@ -408,8 +408,10 @@ export default function TopHeader() {
               </button>
 
               {isNotifOpen && (
-                <div className="fixed inset-x-3 top-[60px] sm:inset-auto sm:top-full sm:mt-2.5 sm:right-0 w-auto sm:w-[400px] max-w-[calc(100vw-1.5rem)] rounded-2xl bg-[#111625]/98 backdrop-blur-2xl border border-slate-700/80 shadow-[0_16px_48px_rgba(0,0,0,0.75)] overflow-hidden z-50 origin-top-right">
-                  {/* หัวกล่องแจ้งเตือน */}
+                <div className="fixed inset-x-3 top-[60px] sm:absolute sm:inset-auto sm:top-full sm:mt-2.5 sm:right-0 w-auto sm:w-[380px] md:w-[400px] max-w-[calc(100vw-1.5rem)] z-50 origin-top-right">
+                  <div className="hidden sm:block absolute -top-1.5 right-3.5 w-3 h-3 rotate-45 bg-[#0c111e] border-l border-t border-slate-700/80 z-10" />
+                  <div className="relative rounded-2xl bg-[#111625]/98 backdrop-blur-2xl border border-slate-700/80 shadow-[0_16px_48px_rgba(0,0,0,0.75)] overflow-hidden">
+                    {/* หัวกล่องแจ้งเตือน */}
                   <div className="flex items-center justify-between px-4 py-3 border-b border-slate-800/90 bg-[#0c111e]">
                     <div className="flex items-center space-x-2">
                       <span className="text-sm font-bold text-white">การแจ้งเตือน</span>
@@ -568,6 +570,7 @@ export default function TopHeader() {
                         );
                       })
                     )}
+                  </div>
                   </div>
                 </div>
               )}
