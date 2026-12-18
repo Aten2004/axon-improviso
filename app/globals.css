@@ -30,31 +30,13 @@ body {
   }
 }
 
-@keyframes axon-core-pulse {
-  0%,
-  100% {
-    transform: scale(0.94);
-    opacity: 0.72;
-  }
-  50% {
-    transform: scale(1.06);
-    opacity: 1;
-  }
-}
-
 .axon-single-trace {
   stroke-dasharray: 26 74;
-  animation: axon-trace 1.55s linear infinite;
-}
-
-.axon-core-pulse {
-  transform-origin: 50px 48px;
-  animation: axon-core-pulse 1.9s ease-in-out infinite;
+  animation: axon-trace 1.5s linear infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .axon-single-trace,
-  .axon-core-pulse {
+  .axon-single-trace {
     animation: none;
     stroke-dasharray: none;
   }
