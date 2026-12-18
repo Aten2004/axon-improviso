@@ -464,9 +464,13 @@ export async function GET(request: Request) {
   const estimatedGbStored = Number(
     ((songs.length * 16 + sessions.length * 18) / 1024).toFixed(2)
   );
-  const ec2Usd = 22.3;
+  // AWS ap-southeast-2 (Sydney) On-Demand estimate:
+  // EC2 t3.small (730h * $0.0264 = $19.27) + Public IPv4 (730h * $0.005 = $3.65) + EBS gp3 20GB ($1.92)
+  const ec2Usd = Number((19.27 + 3.65 + 1.92).toFixed(2));
   const s3StorageUsd = Number((estimatedGbStored * 0.025).toFixed(2));
-  const s3EgressUsd = Number((Math.max(0.1, estimatedGbStored * 2) * 0.09).toFixed(2));
+  // First 100 GB/month Data Transfer Out from AWS is free; $0.114/GB thereafter in Sydney
+  const estimatedEgressGb = estimatedGbStored * 2;
+  const s3EgressUsd = Number((Math.max(0, estimatedEgressGb - 100) * 0.114).toFixed(2));
   const totalUsd = Number((ec2Usd + s3StorageUsd + s3EgressUsd).toFixed(2));
   const totalThb = Math.round(totalUsd * 35);
   const costPerActiveUserThb =
