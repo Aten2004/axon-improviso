@@ -22,6 +22,7 @@ import {
   Loader2,
   Lock,
   Music,
+  Plus,
   RotateCcw,
   Search,
   Server,
@@ -41,6 +42,15 @@ import AxonLoader from '@/components/AxonLoader';
 
 type AdminTab = 'overview' | 'features' | 'pricing' | 'users' | 'system';
 type ChartMetricKey = 'sessions' | 'songs' | 'newUsers' | 'events';
+
+interface SimPlan {
+  id: string;
+  name: string;
+  target: 'user_clips' | 'band_songs';
+  threshold: number;
+  priceThb: number;
+  conversionPct: number;
+}
 
 const ANALYTICS_EVENTS_SQL = `-- สร้างตารางเก็บพฤติกรรมการใช้งานหน้าเว็บและฟีเจอร์ (รันใน Supabase SQL Editor)
 CREATE TABLE IF NOT EXISTS public.analytics_events (
@@ -141,14 +151,49 @@ export default function AdminDashboardPage() {
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [chartMetric, setChartMetric] = useState<ChartMetricKey>('sessions');
 
-  // Pricing simulator state
-  const [freeClipsCap, setFreeClipsCap] = useState(5);
-  const [freeSongsCap, setFreeSongsCap] = useState(3);
-  const [soloProPrice, setSoloProPrice] = useState(129);
-  const [bandPlanPrice, setBandPlanPrice] = useState(349);
-  const [conversionPct, setConversionPct] = useState(25);
+  // Pricing simulator state (dynamic customizable plans)
+  const [simPlans, setSimPlans] = useState<SimPlan[]>([
+    {
+      id: 'solo-pro',
+      name: 'Solo Pro',
+      target: 'user_clips',
+      threshold: 5,
+      priceThb: 129,
+      conversionPct: 25,
+    },
+    {
+      id: 'band-plan',
+      name: 'Band Plan',
+      target: 'band_songs',
+      threshold: 3,
+      priceThb: 349,
+      conversionPct: 25,
+    },
+  ]);
   const [monthlyInfraThb, setMonthlyInfraThb] = useState(850);
   const [infraInitialized, setInfraInitialized] = useState(false);
+
+  const addSimPlan = () => {
+    setSimPlans((prev) => [
+      ...prev,
+      {
+        id: `plan-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        name: `แพ็กเกจใหม่ ${prev.length + 1}`,
+        target: 'user_clips',
+        threshold: 10,
+        priceThb: 199,
+        conversionPct: 20,
+      },
+    ]);
+  };
+
+  const updateSimPlan = (id: string, patch: Partial<SimPlan>) => {
+    setSimPlans((prev) => prev.map((p) => (p.id === id ? { ...p, ...patch } : p)));
+  };
+
+  const removeSimPlan = (id: string) => {
+    setSimPlans((prev) => prev.filter((p) => p.id !== id));
+  };
 
   // Users & Ops state
   const [userSearch, setUserSearch] = useState('');
@@ -309,47 +354,54 @@ export default function AdminDashboardPage() {
 
   // Dynamic Paywall & ROI Simulator computed from real usage distributions
   const sim = useMemo(() => {
-    if (!data) {
+    const userDist = data?.pricingIntel.sessionsPerActiveUser30d.distribution ?? [];
+    const bandDist = data?.pricingIntel.songsPerBand.distribution ?? [];
+
+    const planResults = simPlans.map((plan) => {
+      const dist = plan.target === 'user_clips' ? userDist : bandDist;
+      const threshold = Math.max(0, Number(plan.threshold) || 0);
+      const priceThb = Math.max(0, Number(plan.priceThb) || 0);
+      const conversionPct = Math.max(0, Math.min(100, Number(plan.conversionPct) || 0));
+
+      const eligibleCount = data ? dist.filter((c) => c > threshold).length : 0;
+      const payingCount = Math.round(eligibleCount * (conversionPct / 100));
+      const revenueThb = payingCount * priceThb;
+      const breakEvenCount = priceThb > 0 ? Math.ceil(monthlyInfraThb / priceThb) : 0;
+      const unitLabel = plan.target === 'user_clips' ? 'คน' : 'วง';
+
       return {
-        soloOverCap: 0,
-        bandsOverCap: 0,
-        payingSolo: 0,
-        payingBands: 0,
-        revenueThb: 0,
-        profitThb: 0,
-        breakEvenSolo: 0,
-        breakEvenBands: 0,
+        plan,
+        eligibleCount,
+        payingCount,
+        revenueThb,
+        breakEvenCount,
+        unitLabel,
       };
-    }
+    });
 
-    const soloOverCap = data.pricingIntel.sessionsPerActiveUser30d.distribution.filter(
-      (c) => c > freeClipsCap
-    ).length;
-    const bandsOverCap = data.pricingIntel.songsPerBand.distribution.filter(
-      (c) => c > freeSongsCap
-    ).length;
+    const totalEligible = planResults.reduce((acc, r) => acc + r.eligibleCount, 0);
+    const totalPaying = planResults.reduce((acc, r) => acc + r.payingCount, 0);
+    const totalRevenueThb = planResults.reduce((acc, r) => acc + r.revenueThb, 0);
+    const profitThb = totalRevenueThb - monthlyInfraThb;
 
-    const rate = Math.max(0, Math.min(100, conversionPct)) / 100;
-    const payingSolo = Math.round(soloOverCap * rate);
-    const payingBands = Math.round(bandsOverCap * rate);
-
-    const revenueThb = payingSolo * soloProPrice + payingBands * bandPlanPrice;
-    const profitThb = revenueThb - monthlyInfraThb;
-
-    const breakEvenSolo = soloProPrice > 0 ? Math.ceil(monthlyInfraThb / soloProPrice) : 0;
-    const breakEvenBands = bandPlanPrice > 0 ? Math.ceil(monthlyInfraThb / bandPlanPrice) : 0;
+    const avgPrice =
+      totalPaying > 0
+        ? totalRevenueThb / totalPaying
+        : simPlans.length > 0
+        ? simPlans.reduce((acc, p) => acc + Math.max(0, Number(p.priceThb) || 0), 0) /
+          simPlans.length
+        : 0;
+    const blendedBreakEven = avgPrice > 0 ? Math.ceil(monthlyInfraThb / avgPrice) : 0;
 
     return {
-      soloOverCap,
-      bandsOverCap,
-      payingSolo,
-      payingBands,
-      revenueThb,
+      planResults,
+      totalEligible,
+      totalPaying,
+      totalRevenueThb,
       profitThb,
-      breakEvenSolo,
-      breakEvenBands,
+      blendedBreakEven,
     };
-  }, [data, freeClipsCap, freeSongsCap, soloProPrice, bandPlanPrice, conversionPct, monthlyInfraThb]);
+  }, [data, simPlans, monthlyInfraThb]);
 
   const filteredUsers = useMemo(() => {
     if (!data) return [];
@@ -362,11 +414,6 @@ export default function AdminDashboardPage() {
         u.instrument.toLowerCase().includes(q)
     );
   }, [data, userSearch]);
-
-  const adminEmailSet = useMemo(
-    () => new Set((data?.admins || []).map((a) => a.email.toLowerCase())),
-    [data]
-  );
 
   if (loading) {
     return (
@@ -630,15 +677,28 @@ export default function AdminDashboardPage() {
                 </div>
               </div>
 
-              <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4">
-                <span className="text-[11px] text-slate-400">คะแนนเฉลี่ย &amp; Login</span>
-                <div className="text-2xl font-bold font-mono mt-1">
-                  {data.kpis.avgAccuracy}%
-                </div>
-                <div className="text-[11px] text-slate-400 mt-1">
-                  Google {data.authProviders.google} • Email {data.authProviders.email}
-                </div>
-              </div>
+              {(() => {
+                const googleCount = data.authProviders.google;
+                const emailCount = data.authProviders.email;
+                const otherCount = data.authProviders.other;
+                const totalAuth = googleCount + emailCount + otherCount;
+                const googlePct = totalAuth > 0 ? Math.round((googleCount / totalAuth) * 100) : 0;
+                const emailPct = totalAuth > 0 ? Math.round((emailCount / totalAuth) * 100) : 0;
+                return (
+                  <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-4">
+                    <span className="text-[11px] text-slate-400">ช่องทางเข้าสู่ระบบ (Login)</span>
+                    <div className="text-xl font-bold font-mono mt-1 flex items-baseline gap-2 flex-wrap">
+                      <span className="text-sky-400">Google {googleCount}</span>
+                      <span className="text-slate-600 text-sm">/</span>
+                      <span className="text-emerald-400">Email {emailCount}</span>
+                    </div>
+                    <div className="text-[11px] text-slate-400 mt-1">
+                      Google {googlePct}% • Email {emailPct}%
+                      {otherCount > 0 ? ` • อื่นๆ ${otherCount}` : ''}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Daily Activity Bar Chart */}
@@ -1030,108 +1090,190 @@ export default function AdminDashboardPage() {
 
             {/* Interactive Monthly Plan Simulator */}
             <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 space-y-5">
-              <div>
-                <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <TrendingUp className="w-4 h-4 text-emerald-400" />
-                  <span>จำลองแผนจ่ายรายเดือนจากฐานข้อมูลจริง (Paywall &amp; Break-even Simulator)</span>
-                </h2>
-                <p className="text-xs text-slate-400 mt-0.5">
-                  ลองปรับเพดาน Free และราคาแพ็กเกจ เพื่อดูว่าจากพฤติกรรมผู้ใช้จริงตอนนี้ จะมีคนชนเพดานกี่คนและคุ้มทุนเมื่อไหร่
-                </p>
+              <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+                <div>
+                  <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                    <TrendingUp className="w-4 h-4 text-emerald-400" />
+                    <span>จำลองแผนจ่ายรายเดือนจากฐานข้อมูลจริง (Paywall &amp; Break-even Simulator)</span>
+                  </h2>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    เพิ่ม แก้ไข หรือลบแพ็กเกจได้อย่างอิสระ เพื่อคำนวณจำนวนคนชนเกณฑ์ รายได้ และจุดคุ้มทุนจากข้อมูลผู้ใช้จริง
+                  </p>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <label className="flex items-center gap-2 bg-slate-900/80 border border-slate-800 rounded-xl px-3 py-1.5 text-xs">
+                    <span className="text-[11px] text-slate-400 whitespace-nowrap">
+                      ต้นทุน AWS/เดือน (฿)
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={50}
+                      value={monthlyInfraThb}
+                      onChange={(e) => setMonthlyInfraThb(Math.max(0, Number(e.target.value) || 0))}
+                      className="w-24 bg-slate-950 border border-slate-700 rounded-lg px-2 py-1 text-xs font-mono text-amber-300 text-right"
+                    />
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={addSimPlan}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-xs transition"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                    <span>เพิ่มแพ็กเกจ</span>
+                  </button>
+                </div>
               </div>
 
-              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">Free: คลิป/เดือน</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={freeClipsCap}
-                    onChange={(e) => setFreeClipsCap(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-white"
-                  />
-                </label>
+              {sim.planResults.length === 0 ? (
+                <div className="bg-slate-900/50 border border-dashed border-slate-700 rounded-xl p-6 text-center text-xs text-slate-400">
+                  ยังไม่มีแพ็กเกจจำลอง กดปุ่ม <strong className="text-sky-400">+ เพิ่มแพ็กเกจ</strong> ด้านบนเพื่อเริ่มตั้งราคา
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {sim.planResults.map(({ plan, eligibleCount, payingCount, revenueThb, breakEvenCount, unitLabel }) => (
+                    <div
+                      key={plan.id}
+                      className="bg-slate-900/80 border border-slate-800 rounded-xl p-3.5 space-y-3"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-end">
+                        <label className="lg:col-span-3 space-y-1 block">
+                          <span className="text-[11px] text-slate-400 block">ชื่อแพ็กเกจ</span>
+                          <input
+                            type="text"
+                            value={plan.name}
+                            onChange={(e) => updateSimPlan(plan.id, { name: e.target.value })}
+                            placeholder="เช่น Solo Pro"
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-semibold text-white"
+                          />
+                        </label>
 
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">Free: เพลง/วง</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={freeSongsCap}
-                    onChange={(e) => setFreeSongsCap(Math.max(1, Number(e.target.value) || 1))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-white"
-                  />
-                </label>
+                        <label className="lg:col-span-3 space-y-1 block">
+                          <span className="text-[11px] text-slate-400 block">เกณฑ์วัดจากฐานข้อมูล</span>
+                          <select
+                            value={plan.target}
+                            onChange={(e) =>
+                              updateSimPlan(plan.id, {
+                                target: e.target.value as SimPlan['target'],
+                              })
+                            }
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-white"
+                          >
+                            <option value="user_clips">คลิปซ้อม / คน (30 วัน)</option>
+                            <option value="band_songs">เพลงในคลัง / วง</option>
+                          </select>
+                        </label>
 
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">ราคา Solo Pro (฿)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={10}
-                    value={soloProPrice}
-                    onChange={(e) => setSoloProPrice(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-sky-300"
-                  />
-                </label>
+                        <label className="lg:col-span-2 space-y-1 block">
+                          <span className="text-[11px] text-slate-400 block">เกินกว่า (Free Cap)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            max={500}
+                            value={plan.threshold}
+                            onChange={(e) =>
+                              updateSimPlan(plan.id, {
+                                threshold: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-white"
+                          />
+                        </label>
 
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">ราคา Band Plan (฿)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={10}
-                    value={bandPlanPrice}
-                    onChange={(e) => setBandPlanPrice(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-purple-300"
-                  />
-                </label>
+                        <label className="lg:col-span-2 space-y-1 block">
+                          <span className="text-[11px] text-slate-400 block">ราคา (฿/เดือน)</span>
+                          <input
+                            type="number"
+                            min={0}
+                            step={10}
+                            value={plan.priceThb}
+                            onChange={(e) =>
+                              updateSimPlan(plan.id, {
+                                priceThb: Math.max(0, Number(e.target.value) || 0),
+                              })
+                            }
+                            className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-sky-300"
+                          />
+                        </label>
 
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">อัตราอัปเกรด (%)</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={100}
-                    value={conversionPct}
-                    onChange={(e) => setConversionPct(Math.max(0, Math.min(100, Number(e.target.value) || 0)))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-emerald-300"
-                  />
-                </label>
+                        <div className="lg:col-span-2 flex items-end gap-2">
+                          <label className="flex-1 space-y-1 block">
+                            <span className="text-[11px] text-slate-400 block">อัปเกรด (%)</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              value={plan.conversionPct}
+                              onChange={(e) =>
+                                updateSimPlan(plan.id, {
+                                  conversionPct: Math.max(0, Math.min(100, Number(e.target.value) || 0)),
+                                })
+                              }
+                              className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-emerald-300"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            onClick={() => removeSimPlan(plan.id)}
+                            title="ลบแพ็กเกจนี้"
+                            className="p-2 rounded-lg bg-rose-950/60 hover:bg-rose-900/80 border border-rose-800/80 text-rose-300 transition shrink-0"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
 
-                <label className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1 block">
-                  <span className="text-[11px] text-slate-400 block">ต้นทุน AWS/เดือน (฿)</span>
-                  <input
-                    type="number"
-                    min={0}
-                    step={50}
-                    value={monthlyInfraThb}
-                    onChange={(e) => setMonthlyInfraThb(Math.max(0, Number(e.target.value) || 0))}
-                    className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1 text-sm font-mono text-amber-300"
-                  />
-                </label>
-              </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-400 border-t border-slate-800/80 pt-2">
+                        <span>
+                          ชนเกณฑ์จริง:{' '}
+                          <strong className="font-mono text-slate-200">
+                            {eligibleCount} {unitLabel}
+                          </strong>
+                        </span>
+                        <span>
+                          คาดว่าจะจ่าย:{' '}
+                          <strong className="font-mono text-sky-300">
+                            {payingCount} {unitLabel}
+                          </strong>
+                        </span>
+                        <span>
+                          รายได้แพ็กเกจนี้:{' '}
+                          <strong className="font-mono text-emerald-400">
+                            {revenueThb.toLocaleString()} ฿/เดือน
+                          </strong>
+                        </span>
+                        <span>
+                          คุ้มทุน AWS ที่:{' '}
+                          <strong className="font-mono text-amber-300">
+                            {breakEvenCount} {unitLabel}
+                          </strong>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                  <span className="text-[11px] text-slate-400">ชนเพดาน Free จากข้อมูลจริง</span>
+                  <span className="text-[11px] text-slate-400">แพ็กเกจที่จำลอง</span>
                   <div className="text-lg font-bold font-mono mt-1">
-                    {sim.soloOverCap} คน / {sim.bandsOverCap} วง
+                    {simPlans.length} แพ็กเกจ
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
-                    คาดว่าจะจ่ายจริง: {sim.payingSolo} Solo + {sim.payingBands} Band
+                    ชนเกณฑ์ {sim.totalEligible} ราย • คาดว่าจะจ่าย {sim.totalPaying} ราย
                   </div>
                 </div>
 
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                  <span className="text-[11px] text-slate-400">รายได้คาดการณ์ / เดือน</span>
+                  <span className="text-[11px] text-slate-400">รายได้คาดการณ์รวม / เดือน</span>
                   <div className="text-2xl font-bold font-mono text-sky-400 mt-1">
-                    {sim.revenueThb.toLocaleString()} ฿
+                    {sim.totalRevenueThb.toLocaleString()} ฿
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
-                    จากอัตราอัปเกรด {conversionPct}%
+                    รวมทุกแพ็กเกจที่ตั้งค่าไว้ด้านบน
                   </div>
                 </div>
 
@@ -1151,9 +1293,9 @@ export default function AdminDashboardPage() {
                 </div>
 
                 <div className="bg-slate-900/90 border border-slate-800 rounded-xl p-4">
-                  <span className="text-[11px] text-slate-400">จุดคุ้มทุนค่า AWS</span>
+                  <span className="text-[11px] text-slate-400">จุดคุ้มทุนค่า AWS (เฉลี่ย)</span>
                   <div className="text-lg font-bold font-mono text-amber-300 mt-1">
-                    {sim.breakEvenBands} วง หรือ {sim.breakEvenSolo} คน
+                    {sim.blendedBreakEven} ราย
                   </div>
                   <div className="text-[11px] text-slate-400 mt-1">
                     ถึงจุดนี้เว็บเลี้ยงตัวเองได้ 100%
@@ -1397,8 +1539,6 @@ export default function AdminDashboardPage() {
                       <th className="py-2 pr-3">Login</th>
                       <th className="py-2 pr-3">ตำแหน่ง</th>
                       <th className="py-2 pr-3 text-right">ซ้อม 30 วัน (รวม)</th>
-                      <th className="py-2 pr-3">แพ็กเกจ (Plan)</th>
-                      <th className="py-2 pr-3">สิทธิ์ Admin</th>
                       <th className="py-2 text-right">เข้าล่าสุด</th>
                     </tr>
                   </thead>
@@ -1418,57 +1558,6 @@ export default function AdminDashboardPage() {
                         <td className="py-2.5 pr-3 text-right font-mono">
                           <span className="text-sky-400">{u.sessions30d}</span>{' '}
                           <span className="text-slate-500">({u.sessionsCount})</span>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          <select
-                            value={u.planTier}
-                            disabled={actionBusyId === `plan-${u.id}`}
-                            onChange={(e) =>
-                              runAdminAction(
-                                {
-                                  action: 'update_plan_tier',
-                                  userId: u.id,
-                                  planTier: e.target.value,
-                                },
-                                `plan-${u.id}`,
-                                `อัปเดตแพ็กเกจของ ${u.fullName} เป็น ${e.target.value.toUpperCase()} แล้ว`
-                              )
-                            }
-                            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-[11px] font-mono text-white"
-                          >
-                            <option value="free">free</option>
-                            <option value="pro">pro</option>
-                            <option value="band">band</option>
-                          </select>
-                        </td>
-                        <td className="py-2.5 pr-3">
-                          {adminEmailSet.has(u.email.toLowerCase()) ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-semibold">
-                              <ShieldCheck className="w-3 h-3" />
-                              <span>Admin</span>
-                            </span>
-                          ) : u.email && u.email !== '-' ? (
-                            <button
-                              type="button"
-                              disabled={actionBusyId === `make-admin-${u.id}`}
-                              onClick={() =>
-                                runAdminAction(
-                                  {
-                                    action: 'add_admin',
-                                    email: u.email,
-                                    note: u.fullName,
-                                  },
-                                  `make-admin-${u.id}`,
-                                  `ตั้ง ${u.email} เป็น Admin แล้ว`
-                                )
-                              }
-                              className="px-2 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-sky-300 text-[11px] font-semibold whitespace-nowrap transition"
-                            >
-                              + ตั้งเป็น Admin
-                            </button>
-                          ) : (
-                            <span className="text-slate-500">-</span>
-                          )}
                         </td>
                         <td className="py-2.5 text-right text-slate-400 whitespace-nowrap">
                           {formatDateTimeTh(u.lastSignInAt || u.createdAt)}
@@ -1552,31 +1641,99 @@ export default function AdminDashboardPage() {
               </div>
 
               {/* Storage Health */}
-              <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 space-y-4">
-                <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <HardDrive className="w-4 h-4 text-sky-400" />
-                  <span>ที่เก็บไฟล์เสียงและวิดีโอ (AWS S3 vs Supabase)</span>
-                </h2>
-                <CompareBar
-                  labelA="เพลงบน AWS S3"
-                  countA={data.queueHealth.storage.songsS3}
-                  colorA="bg-emerald-500"
-                  labelB="เพลงบน Supabase"
-                  countB={data.queueHealth.storage.songsSupabase}
-                  colorB="bg-amber-500"
-                />
-                <CompareBar
-                  labelA="คลิปซ้อมบน AWS S3"
-                  countA={data.queueHealth.storage.sessionsS3}
-                  colorA="bg-emerald-500"
-                  labelB="คลิปซ้อมบน Supabase"
-                  countB={data.queueHealth.storage.sessionsSupabase}
-                  colorB="bg-amber-500"
-                />
-                <p className="text-[11px] text-slate-400">
-                  เพลงทั้งหมด {totalSongsStorage} ไฟล์ • คลิปซ้อมทั้งหมด {totalSessStorage} ไฟล์
-                </p>
-              </div>
+              {(() => {
+                const { songsS3, songsSupabase, sessionsS3, sessionsSupabase } =
+                  data.queueHealth.storage;
+                const totalS3 = songsS3 + sessionsS3;
+                const totalSupabase = songsSupabase + sessionsSupabase;
+                const allMigrated = totalSupabase === 0;
+                return (
+                  <div className="bg-[#0f1422] border border-slate-800 rounded-2xl p-5 space-y-4">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                        <HardDrive className="w-4 h-4 text-sky-400" />
+                        <span>ที่เก็บไฟล์เสียงและวิดีโอ (AWS S3 vs Supabase)</span>
+                      </h2>
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-[11px] px-2.5 py-0.5 rounded-full font-semibold border ${
+                          allMigrated
+                            ? 'bg-emerald-950/70 text-emerald-300 border-emerald-800'
+                            : 'bg-amber-950/70 text-amber-300 border-amber-800'
+                        }`}
+                      >
+                        {allMigrated ? (
+                          <>
+                            <CheckCircle2 className="w-3 h-3" />
+                            <span>ย้ายขึ้น AWS S3 ครบ 100%</span>
+                          </>
+                        ) : (
+                          <>
+                            <AlertTriangle className="w-3 h-3" />
+                            <span>มีไฟล์ค้างบน Supabase {totalSupabase} ไฟล์</span>
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                        <div className="text-slate-400">AWS S3 (พื้นที่หลัก)</div>
+                        <div className="flex justify-between">
+                          <span>เพลงต้นฉบับ</span>
+                          <strong className="font-mono text-emerald-400">{songsS3}</strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>คลิปซ้อม</span>
+                          <strong className="font-mono text-emerald-400">{sessionsS3}</strong>
+                        </div>
+                        <div className="flex justify-between border-t border-slate-800 pt-1.5">
+                          <span className="text-slate-300">รวมบน S3</span>
+                          <strong className="font-mono text-emerald-300">{totalS3} ไฟล์</strong>
+                        </div>
+                      </div>
+
+                      <div className="bg-slate-900/80 border border-slate-800 rounded-xl p-3 space-y-1.5">
+                        <div className="text-slate-400">Supabase Storage (เดิม)</div>
+                        <div className="flex justify-between">
+                          <span>เพลงต้นฉบับ</span>
+                          <strong
+                            className={`font-mono ${
+                              songsSupabase === 0 ? 'text-slate-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {songsSupabase}
+                          </strong>
+                        </div>
+                        <div className="flex justify-between">
+                          <span>คลิปซ้อม</span>
+                          <strong
+                            className={`font-mono ${
+                              sessionsSupabase === 0 ? 'text-slate-400' : 'text-amber-400'
+                            }`}
+                          >
+                            {sessionsSupabase}
+                          </strong>
+                        </div>
+                        <div className="flex justify-between border-t border-slate-800 pt-1.5">
+                          <span className="text-slate-300">คงค้างบน Supabase</span>
+                          <strong
+                            className={`font-mono ${
+                              allMigrated ? 'text-emerald-400' : 'text-amber-300'
+                            }`}
+                          >
+                            {totalSupabase} ไฟล์
+                          </strong>
+                        </div>
+                      </div>
+                    </div>
+
+                    <p className="text-[11px] text-slate-400">
+                      ทั้งหมด {totalSongsStorage + totalSessStorage} ไฟล์ (เพลง {totalSongsStorage} • คลิปซ้อม{' '}
+                      {totalSessStorage}) — ไฟล์ใหม่ทั้งหมดถูกอัปโหลดขึ้น AWS S3 อัตโนมัติ
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
 
             {/* Failed Songs */}

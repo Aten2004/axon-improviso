@@ -40,13 +40,6 @@ export default function AxonLoader({
         <path
           d={AXON_OUTER_PERIMETER}
           fill="none"
-          stroke="rgba(244, 63, 94, 0.2)"
-          strokeWidth="2"
-          strokeLinejoin="round"
-        />
-        <path
-          d={AXON_OUTER_PERIMETER}
-          fill="none"
           stroke="#F43F5E"
           strokeWidth="2.8"
           strokeLinecap="round"
