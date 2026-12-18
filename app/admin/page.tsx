@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import {
   Activity,
@@ -22,7 +22,6 @@ import {
   Loader2,
   Lock,
   Music,
-  RefreshCw,
   RotateCcw,
   Search,
   Server,
@@ -226,6 +225,52 @@ export default function AdminDashboardPage() {
   useEffect(() => {
     fetchOverview(false);
   }, [fetchOverview]);
+
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    if (authState !== 'ok') return;
+
+    const scheduleSync = () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      debounceRef.current = setTimeout(() => {
+        void fetchOverview(true);
+      }, 800);
+    };
+
+    const tables = [
+      'songs',
+      'practice_sessions',
+      'profiles',
+      'bands',
+      'band_members',
+      'smart_highlights',
+      'analytics_events',
+      'admin_users',
+    ];
+
+    let channel = supabase.channel(`realtime:admin:${Date.now()}`);
+    for (const table of tables) {
+      channel = channel.on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table },
+        scheduleSync
+      );
+    }
+    channel.subscribe();
+
+    const intervalId = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void fetchOverview(true);
+      }
+    }, 15000);
+
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+      clearInterval(intervalId);
+      void supabase.removeChannel(channel);
+    };
+  }, [authState, fetchOverview]);
 
   const runAdminAction = async (
     payload: Record<string, unknown>,
@@ -481,14 +526,13 @@ export default function AdminDashboardPage() {
               <span>{excludeDemo ? 'ซ่อนวง Demo แล้ว' : 'รวมวง Demo'}</span>
             </button>
 
-            <button
-              onClick={() => fetchOverview(true)}
-              disabled={refreshing}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 border border-slate-800 hover:border-slate-700 text-xs font-semibold text-slate-200 transition"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin text-sky-400' : ''}`} />
-              <span>รีเฟรช</span>
-            </button>
+            <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-emerald-950/50 border border-emerald-800/70 text-xs font-medium text-emerald-300">
+              <span className="relative flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400" />
+              </span>
+              <span>{refreshing ? 'กำลังซิงก์...' : 'เรียลไทม์'}</span>
+            </span>
           </div>
         </div>
 
@@ -1242,14 +1286,8 @@ export default function AdminDashboardPage() {
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
                           <span className="font-mono font-semibold text-slate-100">{adm.email}</span>
-                          <span
-                            className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
-                              adm.source === 'env'
-                                ? 'bg-amber-950 text-amber-300 border border-amber-800'
-                                : 'bg-emerald-950 text-emerald-300 border border-emerald-800'
-                            }`}
-                          >
-                            {adm.source === 'env' ? 'SUPER ADMIN' : 'ADMIN'}
+                          <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-950 text-emerald-300 border border-emerald-800">
+                            ADMIN
                           </span>
                           {isSelf && (
                             <span className="text-[10px] px-1.5 py-0.5 rounded bg-sky-950 text-sky-300">
@@ -1257,11 +1295,13 @@ export default function AdminDashboardPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-[11px] text-slate-400 mt-0.5">
-                          {adm.note ? `${adm.note} • ` : ''}
-                          เพิ่มโดย: {adm.addedBy || '-'}
-                          {adm.createdAt ? ` • ${formatDateTimeTh(adm.createdAt)}` : ''}
-                        </div>
+                        {adm.source === 'db' && (adm.note || adm.addedBy || adm.createdAt) && (
+                          <div className="text-[11px] text-slate-400 mt-0.5">
+                            {adm.note ? `${adm.note} • ` : ''}
+                            {adm.addedBy ? `เพิ่มโดย: ${adm.addedBy}` : ''}
+                            {adm.createdAt ? ` • ${formatDateTimeTh(adm.createdAt)}` : ''}
+                          </div>
+                        )}
                       </div>
 
                       {adm.source === 'db' && !isSelf && (

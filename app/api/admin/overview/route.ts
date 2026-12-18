@@ -150,8 +150,8 @@ export async function GET(request: Request) {
     ...Array.from(envAdminSet).map((email) => ({
       email,
       source: 'env' as const,
-      addedBy: 'ENV (ADMIN_EMAILS)',
-      note: 'Super Admin (ถาวร)',
+      addedBy: null,
+      note: null,
       createdAt: null,
     })),
     ...dbAdminRows
