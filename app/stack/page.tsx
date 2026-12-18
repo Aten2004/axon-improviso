@@ -50,6 +50,7 @@ import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
 import { SessionTelemetry, triggerSessionAnalysis } from '@/lib/api';
 import { deleteMediaFiles } from '@/lib/mediaStorage';
+import { trackEvent } from '@/lib/analytics';
 
 interface HighlightDetailTelemetry {
   timestamp_str?: string;
@@ -1993,7 +1994,13 @@ function PracticeStackContent() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setAnalysisViewMode('detailed')}
+                      onClick={() => {
+                        setAnalysisViewMode('detailed');
+                        trackEvent('open_detailed_charts', {
+                          bandId,
+                          metadata: { session_id: selectedSession?.id },
+                        });
+                      }}
                       className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg font-medium transition ${
                         analysisViewMode === 'detailed'
                           ? 'bg-sky-500/20 text-sky-300 border border-sky-500/40 font-semibold'

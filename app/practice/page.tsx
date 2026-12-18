@@ -30,6 +30,7 @@ import {
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
 import { uploadMediaFile } from '@/lib/mediaStorage';
+import { trackEvent } from '@/lib/analytics';
 
 const MODE_OPTIONS: { key: 'audio' | 'video' | 'upload'; label: string }[] = [
   { key: 'audio', label: 'บันทึกเสียง' },
@@ -520,6 +521,16 @@ function PracticeContent() {
 
       // สั่งกระตุ้นระบบวิเคราะห์เสียงทันที
       triggerSessionAnalysis(sessionData.id);
+
+      trackEvent('upload_practice', {
+        bandId,
+        metadata: {
+          media_type: mediaType,
+          scope: isBandSession ? 'band' : 'personal',
+          has_ref_song: Boolean(selectedSongId),
+          source_mode: pendingMedia.sourceMode,
+        },
+      });
 
       router.push(`/stack?sessionId=${sessionData.id}`);
     } catch (err: any) {
@@ -1327,6 +1338,7 @@ function PracticeContent() {
                           await audioContextRef.current.resume();
                         }
                         setIsMetronomeOn(true);
+                        trackEvent('use_metronome', { bandId, metadata: { bpm } });
                       }}
                       className={`flex-1 py-1 text-[11px] font-semibold rounded transition ${
                         isMetronomeOn

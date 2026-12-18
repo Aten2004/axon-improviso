@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import "./globals.css";
 import PwaRegister from "@/components/PwaRegister";
+import AnalyticsTracker from "@/components/AnalyticsTracker";
 import { TourProvider } from "@/components/TourProvider";
 
 const geistSans = Geist({
@@ -63,6 +64,7 @@ export default function RootLayout({
         className="min-h-full flex flex-col bg-[#080d1a] text-white"
       >
         <PwaRegister />
+        <AnalyticsTracker />
         <TourProvider>{children}</TourProvider>
       </body>
     </html>

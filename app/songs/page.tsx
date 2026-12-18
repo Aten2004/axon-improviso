@@ -32,6 +32,7 @@ import {
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
 import { uploadMediaFile, deleteMediaFiles } from '@/lib/mediaStorage';
+import { trackEvent } from '@/lib/analytics';
 
 interface SeparatedTracks {
   '1_original'?: string;
@@ -445,6 +446,11 @@ export default function SongsPage() {
         triggerSongSeparation(insertedSong.id);
       }
 
+      trackEvent('upload_song', {
+        bandId,
+        metadata: { has_audio: Boolean(uploadedAudioUrl) },
+      });
+
       setNewTitle('');
       setNewArtist('');
       setNewBpm('');
@@ -558,6 +564,10 @@ export default function SongsPage() {
     setStemDuration(0);
     setActiveStems({ '1_original': true });
     setStemModalSong(song);
+    trackEvent('open_stem_player', {
+      bandId: song.band_id,
+      metadata: { song_id: song.id },
+    });
   };
 
   const closeStemModal = () => {
