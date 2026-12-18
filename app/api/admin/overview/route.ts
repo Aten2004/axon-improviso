@@ -251,7 +251,13 @@ export async function GET(request: Request) {
   const roles = { managers: 0, members: 0, soloNoBand: 0 };
   const instrumentMap = new Map<string, number>();
 
-  for (const u of authUsers) {
+  const filteredAuthUsers = excludeDemo
+    ? authUsers.filter(
+        (u) => !String(u.email || '').toLowerCase().endsWith('@axon-improviso.local')
+      )
+    : authUsers;
+
+  for (const u of filteredAuthUsers) {
     const prof = profileMap.get(u.id);
     const createdMs = new Date(u.created_at).getTime();
     const lastSignInMs = u.last_sign_in_at ? new Date(u.last_sign_in_at).getTime() : 0;
@@ -306,7 +312,7 @@ export async function GET(request: Request) {
     return tB - tA;
   });
 
-  const totalUsers = authUsers.length;
+  const totalUsers = filteredAuthUsers.length;
   const returningRatePct =
     totalUsers > 0 ? Number(((returningUsersCount / totalUsers) * 100).toFixed(1)) : 0;
 
@@ -393,7 +399,7 @@ export async function GET(request: Request) {
     });
   }
 
-  for (const u of authUsers) {
+  for (const u of filteredAuthUsers) {
     const dk = toBangkokDateKey(u.created_at);
     const pt = dailyMap.get(dk);
     if (pt) pt.newUsers++;

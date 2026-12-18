@@ -1,4 +1,4 @@
-const CACHE_NAME = 'axon-pwa-v1';
+const CACHE_NAME = 'axon-pwa-v2';
 const STATIC_ASSETS = ['/Logo.png', '/Logo.svg'];
 
 self.addEventListener('install', (event) => {
@@ -25,11 +25,14 @@ self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
   const url = new URL(event.request.url);
-  if (url.pathname.startsWith('/api/') || !url.origin.startsWith(self.location.origin)) {
+  if (url.origin !== self.location.origin || !STATIC_ASSETS.includes(url.pathname)) {
     return;
   }
 
   event.respondWith(
-    fetch(event.request).catch(() => caches.match(event.request))
+    fetch(event.request).catch(async () => {
+      const cached = await caches.match(event.request);
+      return cached || Response.error();
+    })
   );
 });

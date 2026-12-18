@@ -125,6 +125,9 @@ const resolveSongTracks = (song: Song): SeparatedTracks | null => {
   return null;
 };
 
+const MAX_SONG_FILE_MB = 50;
+const MAX_SONG_FILE_BYTES = MAX_SONG_FILE_MB * 1024 * 1024;
+
 export default function SongsPage() {
   const router = useRouter();
   const { isManager, bandId, bandName, loading: roleLoading } = useUserRole();
@@ -143,6 +146,7 @@ export default function SongsPage() {
   const [newKey, setNewKey] = useState('C Major');
   const [newDuration, setNewDuration] = useState('00:00');
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [fileError, setFileError] = useState<string | null>(null);
 
   // ฟอร์มแก้ไขข้อมูลเพลงเดิม
   const [isEditModalOpen, setIsEditModalOpen] = useState(false);
@@ -337,6 +341,19 @@ export default function SongsPage() {
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0] || null;
+    setFileError(null);
+
+    if (file && file.size > MAX_SONG_FILE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      const msg = `ไฟล์ "${file.name}" มีขนาด ${sizeMb} MB เกินขีดจำกัด ${MAX_SONG_FILE_MB} MB กรุณาตัดไฟล์ให้สั้นลงหรือแปลงเป็น .mp3`;
+      setFileError(msg);
+      showToast(msg, 'error');
+      setAudioFile(null);
+      setNewDuration('00:00');
+      e.target.value = '';
+      return;
+    }
+
     setAudioFile(file);
 
     if (file) {
@@ -401,8 +418,8 @@ export default function SongsPage() {
       let originalName: string | null = null;
 
       if (audioFile) {
-        if (audioFile.size > 50 * 1024 * 1024) {
-          throw new Error('ขนาดไฟล์เกิน 50 เมกะไบต์ กรุณาตัดไฟล์ให้สั้นลง');
+        if (audioFile.size > MAX_SONG_FILE_BYTES) {
+          throw new Error(`ขนาดไฟล์เกิน ${MAX_SONG_FILE_MB} เมกะไบต์ กรุณาตัดไฟล์ให้สั้นลง`);
         }
 
         setUploadStatusText('กำลังอัปโหลดเพลงต้นฉบับเข้าคลังอ้างอิง...');
@@ -458,6 +475,7 @@ export default function SongsPage() {
       setNewKey('C Major');
       setNewDuration('00:00');
       setAudioFile(null);
+      setFileError(null);
       setIsAddModalOpen(false);
       showToast(
         uploadedAudioUrl
@@ -744,7 +762,7 @@ export default function SongsPage() {
       {/* แจ้งเตือนมุมขวาบน */}
       {toast && (
         <div
-          className="fixed top-5 right-5 z-50 flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold"
+          className="fixed top-5 right-5 z-[70] flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold max-w-md"
           style={{
             backgroundColor: toast.type === 'success' ? '#062817ee' : '#2a0b12ee',
             borderColor: toast.type === 'success' ? '#10b98188' : '#f43f5e88',
@@ -796,6 +814,9 @@ export default function SongsPage() {
               onClick={() => {
                 setNewBpm('');
                 setNewKey('C Major');
+                setAudioFile(null);
+                setNewDuration('00:00');
+                setFileError(null);
                 setIsAddModalOpen(true);
               }}
               className={`flex items-center justify-center space-x-1.5 px-4 py-2 ${roleTheme.primaryBtn} rounded-xl text-xs font-semibold transition w-fit`}
@@ -1213,6 +1234,7 @@ export default function SongsPage() {
                 onClick={() => {
                   bpmPreviewTimersRef.current.forEach(clearTimeout);
                   setIsPlayingBpmPreview(false);
+                  setFileError(null);
                   setIsAddModalOpen(false);
                 }}
                 className="text-slate-400 hover:text-white"
@@ -1301,7 +1323,13 @@ export default function SongsPage() {
                     </span>
                   )}
                 </div>
-                <div className="border border-dashed border-slate-700 bg-[#161b2a] rounded-xl p-3.5 text-center">
+                <div
+                  className={`border border-dashed rounded-xl p-3.5 text-center transition ${
+                    fileError
+                      ? 'border-rose-500/80 bg-rose-950/20'
+                      : 'border-slate-700 bg-[#161b2a]'
+                  }`}
+                >
                   <input
                     type="file"
                     id="ref-audio-upload"
@@ -1310,15 +1338,27 @@ export default function SongsPage() {
                     className="hidden"
                   />
                   <label htmlFor="ref-audio-upload" className="cursor-pointer block">
-                    <UploadCloud className="w-7 h-7 text-slate-400 mx-auto mb-1" />
+                    <UploadCloud
+                      className={`w-7 h-7 mx-auto mb-1 ${
+                        fileError ? 'text-rose-400' : 'text-slate-400'
+                      }`}
+                    />
                     <span className="text-xs font-medium text-slate-200 block truncate">
-                      {audioFile ? audioFile.name : 'คลิกเพื่อเลือกไฟล์เพลงต้นฉบับ'}
+                      {audioFile
+                        ? `${audioFile.name} (${(audioFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                        : 'คลิกเพื่อเลือกไฟล์เพลงต้นฉบับ'}
                     </span>
                     <span className="text-[10px] text-slate-500 block mt-0.5">
-                      อัปโหลดแล้วระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ (ขนาดไม่เกิน 50 เมกะไบต์)
+                      อัปโหลดแล้วระบบจะแยกเสียง 7 แทร็กให้อัตโนมัติ (ขนาดไม่เกิน {MAX_SONG_FILE_MB} เมกะไบต์)
                     </span>
                   </label>
                 </div>
+                {fileError && (
+                  <div className="mt-2 flex items-start gap-2 rounded-xl border border-rose-800/80 bg-rose-950/60 px-3 py-2 text-[11px] text-rose-300 leading-relaxed">
+                    <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5 text-rose-400" />
+                    <span>{fileError}</span>
+                  </div>
+                )}
               </div>
 
               <button

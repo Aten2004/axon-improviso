@@ -22,16 +22,21 @@ import {
   Film,
   Headphones,
   AlertCircle,
+  AlertTriangle,
   Disc3,
   SwitchCamera,
   CameraOff,
   Maximize2,
   Minimize2,
+  X,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
 import { uploadMediaFile } from '@/lib/mediaStorage';
 import { trackEvent } from '@/lib/analytics';
+
+const MAX_PRACTICE_FILE_MB = 50;
+const MAX_PRACTICE_FILE_BYTES = MAX_PRACTICE_FILE_MB * 1024 * 1024;
 
 const MODE_OPTIONS: { key: 'audio' | 'video' | 'upload'; label: string }[] = [
   { key: 'audio', label: 'บันทึกเสียง' },
@@ -159,6 +164,14 @@ function PracticeContent() {
   const [pendingMedia, setPendingMedia] = useState<PendingMediaItem | null>(null);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgressText, setUploadProgressText] = useState('');
+  const [alertBanner, setAlertBanner] = useState<string | null>(null);
+  const alertTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const showAlertBanner = useCallback((msg: string) => {
+    setAlertBanner(msg);
+    if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
+    alertTimerRef.current = setTimeout(() => setAlertBanner(null), 5000);
+  }, []);
 
   const cameraContainerRef = useRef<HTMLDivElement | null>(null);
   const nativeFullscreenRef = useRef(false);
@@ -460,6 +473,15 @@ function PracticeContent() {
 
       const { blob: mediaBlob, mediaType, durationSeconds: recordedDur } = pendingMedia;
 
+      if (mediaBlob.size > MAX_PRACTICE_FILE_BYTES) {
+        const sizeMb = (mediaBlob.size / (1024 * 1024)).toFixed(1);
+        showAlertBanner(
+          `ไฟล์บันทึกมีขนาด ${sizeMb} MB เกินขีดจำกัด ${MAX_PRACTICE_FILE_MB} MB กรุณาบันทึกให้สั้นลง`
+        );
+        setIsUploading(false);
+        return;
+      }
+
       let fileExtension = mediaType === 'video' ? 'webm' : 'wav';
       if (mediaBlob instanceof File && mediaBlob.name) {
         const ext = mediaBlob.name.split('.').pop()?.toLowerCase();
@@ -697,8 +719,14 @@ function PracticeContent() {
   };
 
   const handleFileSelect = (file: File) => {
-    if (file.size > 50 * 1024 * 1024) {
-      alert('ขนาดไฟล์เกิน 50 เมกะไบต์ กรุณาตัดไฟล์ให้สั้นลง');
+    if (file.size > MAX_PRACTICE_FILE_BYTES) {
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      showAlertBanner(
+        `ไฟล์ "${file.name}" มีขนาด ${sizeMb} MB เกินขีดจำกัด ${MAX_PRACTICE_FILE_MB} MB กรุณาตัดหรือบีบอัดไฟล์ให้เล็กลง`
+      );
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
       return;
     }
 
@@ -736,6 +764,26 @@ function PracticeContent() {
 
   return (
     <div className="min-h-screen w-full bg-[#080b14] text-white flex flex-col pb-24 md:pb-10">
+      {alertBanner && (
+        <div
+          className="fixed top-5 right-5 z-[70] flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold max-w-md"
+          style={{
+            backgroundColor: '#2a0b12ee',
+            borderColor: '#f43f5e88',
+            color: '#fda4af',
+          }}
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{alertBanner}</span>
+          <button
+            type="button"
+            onClick={() => setAlertBanner(null)}
+            className="ml-2 text-slate-400 hover:text-white p-0.5 rounded-lg transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <TopHeader />
 
       <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-5">

@@ -20,6 +20,7 @@ import {
   X,
   FileText,
   HelpCircle,
+  AlertTriangle,
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
@@ -96,6 +97,8 @@ export default function SettingsPage() {
   // สถานะการอัปโหลดรูปประจำตัว
   const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+  const [showConfirmLogout, setShowConfirmLogout] = useState(false);
 
   // หน้าต่างสร้างวงดนตรีใหม่
   const [isCreateBandModalOpen, setIsCreateBandModalOpen] = useState(false);
@@ -183,9 +186,13 @@ export default function SettingsPage() {
     if (!file) return;
 
     if (file.size > 5 * 1024 * 1024) {
-      alert('รูปภาพต้องมีขนาดไม่เกิน 5 เมกะไบต์');
+      const sizeMb = (file.size / (1024 * 1024)).toFixed(1);
+      setUploadError(`รูปภาพมีขนาด ${sizeMb} MB เกินขีดจำกัด 5 MB กรุณาเลือกรูปที่เล็กลง`);
+      setTimeout(() => setUploadError(null), 5000);
+      e.target.value = '';
       return;
     }
+    setUploadError(null);
 
     setUploadingAvatar(true);
     try {
@@ -433,10 +440,9 @@ export default function SettingsPage() {
   };
 
   const handleLogout = async () => {
-    if (confirm('คุณต้องการออกจากระบบหรือไม่?')) {
-      await supabase.auth.signOut({ scope: 'local' });
-      router.push('/');
-    }
+    setShowConfirmLogout(false);
+    await supabase.auth.signOut({ scope: 'local' });
+    router.push('/');
   };
 
   if (loading) {
@@ -452,6 +458,26 @@ export default function SettingsPage() {
 
   return (
     <div className="min-h-screen w-full bg-[#080b14] text-white flex flex-col pb-24 md:pb-10">
+      {uploadError && (
+        <div
+          className="fixed top-5 right-5 z-[70] flex items-center space-x-2.5 px-4 py-3 rounded-2xl border shadow-2xl backdrop-blur-md text-xs font-semibold max-w-md"
+          style={{
+            backgroundColor: '#2a0b12ee',
+            borderColor: '#f43f5e88',
+            color: '#fda4af',
+          }}
+        >
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{uploadError}</span>
+          <button
+            type="button"
+            onClick={() => setUploadError(null)}
+            className="ml-2 text-slate-400 hover:text-white p-0.5 rounded-lg transition"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
       <TopHeader />
 
       <main className="flex-1 w-full max-w-2xl mx-auto px-4 sm:px-6 py-6 space-y-5">
@@ -708,7 +734,8 @@ export default function SettingsPage() {
           </button>
 
           <button
-            onClick={handleLogout}
+            type="button"
+            onClick={() => setShowConfirmLogout(true)}
             className={`flex items-center space-x-1.5 px-4 py-2 bg-slate-900 text-slate-400 border border-slate-800 rounded-xl text-xs transition ${roleTheme.logoutHover}`}
           >
             <LogOut className="w-3.5 h-3.5" />
@@ -810,6 +837,39 @@ export default function SettingsPage() {
                 ) : (
                   <span>ยืนยันออกจากวง</span>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* หน้าต่างยืนยันออกจากระบบ */}
+      {showConfirmLogout && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-xs bg-[#0f1422] border border-slate-800 rounded-3xl p-5 shadow-2xl text-center space-y-4">
+            <div className="w-12 h-12 rounded-2xl bg-rose-950/80 border border-rose-800 text-rose-400 flex items-center justify-center mx-auto">
+              <LogOut className="w-6 h-6" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-white">ออกจากระบบ A.X.O.N. ?</h3>
+              <p className="text-xs text-slate-400 leading-relaxed">
+                ต้องการสิ้นสุดเซสชันการใช้งานในเครื่องนี้หรือไม่
+              </p>
+            </div>
+            <div className="flex items-center space-x-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowConfirmLogout(false)}
+                className="flex-1 py-2 rounded-xl border border-slate-700 bg-slate-900 hover:bg-slate-800 text-slate-300 text-xs font-semibold transition"
+              >
+                ยกเลิก
+              </button>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="flex-1 py-2 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-semibold transition shadow-sm"
+              >
+                ยืนยัน
               </button>
             </div>
           </div>

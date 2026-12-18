@@ -732,6 +732,7 @@ def load_reference_features_cache(song_id: str) -> dict | None:
 
 def claim_song_for_separation(song_id: str) -> bool:
     """จองงานแยกเสียงเพลงแบบ atomic เพื่อป้องกันหลาย Worker ทำซ้ำ"""
+    FAILED_SONG_IDS.discard(song_id)
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         res = (
@@ -758,6 +759,7 @@ def claim_song_for_separation(song_id: str) -> bool:
 
 def claim_session_for_analysis(session_id: str) -> bool:
     """จองงานวิเคราะห์รอบซ้อมแบบ atomic เพื่อป้องกันหลาย Worker ทำซ้ำ"""
+    FAILED_SESSION_IDS.discard(session_id)
     now_iso = datetime.now(timezone.utc).isoformat()
     try:
         res = (
@@ -1792,34 +1794,36 @@ def background_queue_loop():
 
             ran_job = False
             with PROCESSING_LOCK:
-                song_res = (
-                    supabase.table("songs")
+                # 1. ให้สิทธิ์คิววิเคราะห์คลิปซ้อมก่อนเสมอ เพราะผู้ใช้รอผลอยู่หน้า /stack
+                sess_res = (
+                    supabase.table("practice_sessions")
                     .select("*")
-                    .eq("reference_status", "pending_separation")
+                    .eq("status", "pending_analysis")
                     .order("created_at", desc=False)
                     .limit(1)
                     .execute()
                 )
-                songs = [s for s in (song_res.data or []) if s["id"] not in FAILED_SONG_IDS]
-                if songs and claim_song_for_separation(songs[0]["id"]):
+                sessions = sess_res.data or []
+                if sessions and claim_session_for_analysis(sessions[0]["id"]):
                     _mark_job_activity()
-                    process_song_separation(songs[0])
+                    process_practice_session(sessions[0])
                     _mark_job_activity()
                     ran_job = True
 
+                # 2. หากไม่มีคลิปซ้อมรอคิว ค่อยทำคิวแยกเสียงเพลงในคลังเบื้องหลัง
                 if not ran_job:
-                    sess_res = (
-                        supabase.table("practice_sessions")
+                    song_res = (
+                        supabase.table("songs")
                         .select("*")
-                        .eq("status", "pending_analysis")
+                        .eq("reference_status", "pending_separation")
                         .order("created_at", desc=False)
                         .limit(1)
                         .execute()
                     )
-                    sessions = [s for s in (sess_res.data or []) if s["id"] not in FAILED_SESSION_IDS]
-                    if sessions and claim_session_for_analysis(sessions[0]["id"]):
+                    songs = song_res.data or []
+                    if songs and claim_song_for_separation(songs[0]["id"]):
                         _mark_job_activity()
-                        process_practice_session(sessions[0])
+                        process_song_separation(songs[0])
                         _mark_job_activity()
                         ran_job = True
 
