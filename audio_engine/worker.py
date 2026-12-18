@@ -6,6 +6,7 @@ import time
 import threading
 import tempfile
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse, unquote
 import requests
 import numpy as np
 import scipy.signal as signal
@@ -15,6 +16,13 @@ import librosa
 import subprocess
 import imageio_ffmpeg
 from supabase import create_client, Client
+
+try:
+    import boto3
+    from botocore.exceptions import ClientError
+except ImportError:
+    boto3 = None
+    ClientError = Exception
 
 # รองรับ Essentia อัตโนมัติหากติดตั้งในเครื่อง (Linux/WSL/Conda) และมี HPCP Fallback สำหรับ Windows 11
 try:
@@ -59,9 +67,32 @@ CORS_ALLOW_ORIGINS = [
 ENGINE_PORT = int(os.environ.get("PORT", "8000"))
 FEATURE_CACHE_DIR = os.path.join(tempfile.gettempdir(), "axon_feature_cache")
 
+S3_BUCKET = os.environ.get("S3_BUCKET", "").strip()
+S3_REGION = os.environ.get("S3_REGION", "ap-southeast-1").strip()
+S3_ACCESS_KEY_ID = os.environ.get("S3_ACCESS_KEY_ID", "").strip()
+S3_SECRET_ACCESS_KEY = os.environ.get("S3_SECRET_ACCESS_KEY", "").strip()
+S3_ENDPOINT = os.environ.get("S3_ENDPOINT", "").strip()
+S3_PUBLIC_BASE_URL = os.environ.get("S3_PUBLIC_BASE_URL", "").strip().rstrip("/")
+
+POLL_ACTIVE_SEC = float(os.environ.get("POLL_ACTIVE_SEC", "2.5"))
+POLL_IDLE_MAX_SEC = float(os.environ.get("POLL_IDLE_MAX_SEC", "15.0"))
+POLL_ACTIVE_HOLD_SEC = float(os.environ.get("POLL_ACTIVE_HOLD_SEC", "60.0"))
+
+s3_client = None
+if S3_BUCKET and boto3 is not None:
+    _s3_kwargs = {"region_name": S3_REGION}
+    if S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY:
+        _s3_kwargs["aws_access_key_id"] = S3_ACCESS_KEY_ID
+        _s3_kwargs["aws_secret_access_key"] = S3_SECRET_ACCESS_KEY
+    if S3_ENDPOINT:
+        _s3_kwargs["endpoint_url"] = S3_ENDPOINT
+    s3_client = boto3.client("s3", **_s3_kwargs)
+
 FAILED_SONG_IDS = set()
 FAILED_SESSION_IDS = set()
 PROCESSING_LOCK = threading.Lock()
+LAST_JOB_MONO = time.monotonic()
+POLL_WAKE_EVENT = threading.Event()
 
 NOTES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
 ENHARMONIC_TO_SHARP = {
@@ -179,28 +210,123 @@ def convert_to_standard_wav(input_path: str, sample_rate: int = TARGET_SR) -> st
     return out_wav_path
 
 
+def get_s3_public_url(key: str) -> str:
+    clean_key = key.lstrip("/")
+    if S3_PUBLIC_BASE_URL:
+        return f"{S3_PUBLIC_BASE_URL}/{clean_key}"
+    return f"https://{S3_BUCKET}.s3.{S3_REGION}.amazonaws.com/{clean_key}"
+
+
+def extract_s3_key_from_url(url: str) -> str | None:
+    if not url or not isinstance(url, str) or not S3_BUCKET:
+        return None
+    clean_url = url.split("?")[0].split("#")[0]
+    prefixes = []
+    if S3_PUBLIC_BASE_URL:
+        prefixes.append(f"{S3_PUBLIC_BASE_URL}/")
+    prefixes.append(f"https://{S3_BUCKET}.s3.{S3_REGION}.amazonaws.com/")
+    prefixes.append(f"https://{S3_BUCKET}.s3.amazonaws.com/")
+    for prefix in prefixes:
+        if clean_url.startswith(prefix):
+            return unquote(clean_url[len(prefix):].lstrip("/"))
+
+    if S3_ENDPOINT:
+        parsed_ep = urlparse(S3_ENDPOINT)
+        ep_prefix = f"{parsed_ep.scheme}://{parsed_ep.netloc}/{S3_BUCKET}/"
+        if clean_url.startswith(ep_prefix):
+            return unquote(clean_url[len(ep_prefix):].lstrip("/"))
+    return None
+
+
+def storage_upload_bytes(
+    storage_path: str,
+    data: bytes,
+    content_type: str,
+    bucket_name: str = STORAGE_BUCKET,
+) -> str:
+    clean_path = storage_path.lstrip("/")
+    if s3_client is not None:
+        key = f"{bucket_name}/{clean_path}"
+        s3_client.put_object(
+            Bucket=S3_BUCKET,
+            Key=key,
+            Body=data,
+            ContentType=content_type,
+        )
+        return get_s3_public_url(key)
+
+    supabase.storage.from_(bucket_name).upload(
+        clean_path,
+        data,
+        file_options={"content-type": content_type, "x-upsert": "true"},
+    )
+    return supabase.storage.from_(bucket_name).get_public_url(clean_path)
+
+
+def storage_download_bytes(
+    storage_path: str,
+    bucket_name: str = STORAGE_BUCKET,
+) -> bytes | None:
+    clean_path = storage_path.lstrip("/")
+    if s3_client is not None:
+        key = f"{bucket_name}/{clean_path}"
+        try:
+            obj = s3_client.get_object(Bucket=S3_BUCKET, Key=key)
+            return obj["Body"].read()
+        except Exception:
+            pass
+
+    try:
+        return supabase.storage.from_(bucket_name).download(clean_path)
+    except Exception:
+        return None
+
+
 def download_audio_to_temp_file(url: str) -> str:
-    """ดาวน์โหลดไฟล์จาก URL แบบ stream พร้อมจำกัดขนาดและแปลงเป็น Standard PCM WAV"""
+    """ดาวน์โหลดไฟล์จาก S3 โดยตรงหรือจาก URL แบบ stream พร้อมจำกัดขนาดและแปลงเป็น Standard PCM WAV"""
     headers = {"User-Agent": "AXON-Audio-Engine/4.1"}
     tmp_raw = tempfile.NamedTemporaryFile(suffix=".raw_media", delete=False)
     raw_path = tmp_raw.name
     try:
         total_bytes = 0
-        with requests.get(url, headers=headers, timeout=(15, 120), stream=True) as resp:
-            if resp.status_code != 200:
-                raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP {resp.status_code})")
-
-            content_len = resp.headers.get("Content-Length")
-            if content_len and content_len.isdigit() and int(content_len) > MAX_MEDIA_BYTES:
-                raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
-
-            for chunk in resp.iter_content(chunk_size=65536):
-                if not chunk:
-                    continue
-                total_bytes += len(chunk)
-                if total_bytes > MAX_MEDIA_BYTES:
+        s3_key = extract_s3_key_from_url(url) if s3_client is not None else None
+        if s3_client is not None and s3_key:
+            try:
+                obj = s3_client.get_object(Bucket=S3_BUCKET, Key=s3_key)
+                content_len = obj.get("ContentLength")
+                if content_len and int(content_len) > MAX_MEDIA_BYTES:
                     raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
-                tmp_raw.write(chunk)
+                body = obj["Body"]
+                try:
+                    for chunk in body.iter_chunks(chunk_size=65536):
+                        if not chunk:
+                            continue
+                        total_bytes += len(chunk)
+                        if total_bytes > MAX_MEDIA_BYTES:
+                            raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
+                        tmp_raw.write(chunk)
+                finally:
+                    body.close()
+            except ValueError:
+                raise
+            except ClientError as err:
+                raise FileNotFoundError(f"ดาวน์โหลดไฟล์จาก S3 ไม่สำเร็จ: {err}")
+        else:
+            with requests.get(url, headers=headers, timeout=(15, 120), stream=True) as resp:
+                if resp.status_code != 200:
+                    raise FileNotFoundError(f"ดาวน์โหลดไฟล์ไม่สำเร็จ (HTTP {resp.status_code})")
+
+                content_len = resp.headers.get("Content-Length")
+                if content_len and content_len.isdigit() and int(content_len) > MAX_MEDIA_BYTES:
+                    raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
+
+                for chunk in resp.iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > MAX_MEDIA_BYTES:
+                        raise ValueError("ขนาดไฟล์เกินขีดจำกัดที่ระบบรองรับ")
+                    tmp_raw.write(chunk)
 
         if total_bytes < 256:
             raise ValueError("ไฟล์ที่ดาวน์โหลดว่างเปล่าหรือเสียหาย")
@@ -566,23 +692,24 @@ def save_reference_features_cache(song_id: str, feat: dict) -> None:
             raw_duration_sec=np.float64(feat["raw_duration_sec"]),
         )
         with open(local_path, "rb") as f:
-            supabase.storage.from_(STORAGE_BUCKET).upload(
+            storage_upload_bytes(
                 remote_path,
                 f.read(),
-                file_options={"content-type": "application/octet-stream", "x-upsert": "true"},
+                content_type="application/octet-stream",
+                bucket_name=STORAGE_BUCKET,
             )
     except Exception as err:
         print(f"⚠️ บันทึก feature cache ไม่สำเร็จ ({song_id[:8]}): {err}")
 
 
 def load_reference_features_cache(song_id: str) -> dict | None:
-    """โหลด alignment features ของเพลงต้นฉบับจาก local cache หรือ Supabase Storage"""
+    """โหลด alignment features ของเพลงต้นฉบับจาก local cache หรือ Storage (S3/Supabase)"""
     if not song_id:
         return None
     local_path, remote_path = _feature_cache_paths(song_id)
     try:
         if not os.path.exists(local_path):
-            blob = supabase.storage.from_(STORAGE_BUCKET).download(remote_path)
+            blob = storage_download_bytes(remote_path, bucket_name=STORAGE_BUCKET)
             if not blob:
                 return None
             with open(local_path, "wb") as f:
@@ -722,13 +849,12 @@ def process_song_separation(song: dict):
             encoded_bytes, ext, content_type = encode_audio_stem(audio_data, TARGET_SR)
             filename = f"{song_slug}_{short_key}.{ext}"
             storage_path = f"separated/{band_id}/{song_slug}/{filename}"
-            supabase.storage.from_(STORAGE_BUCKET).upload(
+            public_url = storage_upload_bytes(
                 storage_path,
                 encoded_bytes,
-                file_options={"content-type": content_type, "x-upsert": "true"},
+                content_type=content_type,
+                bucket_name=STORAGE_BUCKET,
             )
-
-            public_url = supabase.storage.from_(STORAGE_BUCKET).get_public_url(storage_path)
             uploaded_urls[short_key] = public_url
 
         existing_key = (song.get("key_signature") or "").strip()
@@ -1647,9 +1773,16 @@ def mark_session_failed(session_id: str, reason: str = "", session: dict | None 
 # ==============================================================================
 # 7. FastAPI Server & Background Queue Worker
 # ==============================================================================
+def _mark_job_activity() -> None:
+    global LAST_JOB_MONO
+    LAST_JOB_MONO = time.monotonic()
+    POLL_WAKE_EVENT.set()
+
+
 def background_queue_loop():
     print("🔄 [Background Queue Worker] เริ่มเฝ้าติดตามคิวเพลงและรอบซ้อมจาก Supabase...")
     last_stale_check = 0.0
+    idle_sleep = POLL_ACTIVE_SEC
     while True:
         try:
             now_mono = time.monotonic()
@@ -1657,6 +1790,7 @@ def background_queue_loop():
                 recover_stale_jobs()
                 last_stale_check = now_mono
 
+            ran_job = False
             with PROCESSING_LOCK:
                 song_res = (
                     supabase.table("songs")
@@ -1668,26 +1802,42 @@ def background_queue_loop():
                 )
                 songs = [s for s in (song_res.data or []) if s["id"] not in FAILED_SONG_IDS]
                 if songs and claim_song_for_separation(songs[0]["id"]):
+                    _mark_job_activity()
                     process_song_separation(songs[0])
-                    continue
+                    _mark_job_activity()
+                    ran_job = True
 
-                sess_res = (
-                    supabase.table("practice_sessions")
-                    .select("*")
-                    .eq("status", "pending_analysis")
-                    .order("created_at", desc=False)
-                    .limit(1)
-                    .execute()
-                )
-                sessions = [s for s in (sess_res.data or []) if s["id"] not in FAILED_SESSION_IDS]
-                if sessions and claim_session_for_analysis(sessions[0]["id"]):
-                    process_practice_session(sessions[0])
-                    continue
+                if not ran_job:
+                    sess_res = (
+                        supabase.table("practice_sessions")
+                        .select("*")
+                        .eq("status", "pending_analysis")
+                        .order("created_at", desc=False)
+                        .limit(1)
+                        .execute()
+                    )
+                    sessions = [s for s in (sess_res.data or []) if s["id"] not in FAILED_SESSION_IDS]
+                    if sessions and claim_session_for_analysis(sessions[0]["id"]):
+                        _mark_job_activity()
+                        process_practice_session(sessions[0])
+                        _mark_job_activity()
+                        ran_job = True
 
-            time.sleep(2.5)
+            if ran_job:
+                idle_sleep = POLL_ACTIVE_SEC
+                continue
+
+            if time.monotonic() - LAST_JOB_MONO <= POLL_ACTIVE_HOLD_SEC:
+                idle_sleep = POLL_ACTIVE_SEC
+            else:
+                idle_sleep = min(POLL_IDLE_MAX_SEC, max(POLL_ACTIVE_SEC, idle_sleep * 1.5))
+
+            POLL_WAKE_EVENT.wait(timeout=idle_sleep)
+            POLL_WAKE_EVENT.clear()
         except Exception as err:
             print(f"⚠️ Queue Loop Warning: {err}")
-            time.sleep(4)
+            POLL_WAKE_EVENT.wait(timeout=min(POLL_IDLE_MAX_SEC, 5.0))
+            POLL_WAKE_EVENT.clear()
 
 
 def start_engine():
@@ -1696,6 +1846,8 @@ def start_engine():
     print(f"   • Key Engine (Live)   : {'Essentia HPCP + Tonnetz' if HAS_ESSENTIA else 'HPCP Tuning-Compensated + Tonnetz (Win11 Ready)'}")
     print("   • Key Engine (Studio) : Tonnetz Multi-Stem (100% Benchmark)")
     print(f"   • Stem Output Format  : {STEM_AUDIO_FORMAT.upper()} ({STEM_MP3_BITRATE if STEM_AUDIO_FORMAT == 'mp3' else 'PCM'})")
+    print(f"   • Media Storage       : {'AWS S3 (' + S3_BUCKET + ')' if s3_client else 'Supabase Storage'}")
+    print(f"   • Adaptive Polling    : {POLL_ACTIVE_SEC}s active -> {POLL_IDLE_MAX_SEC}s idle")
     print("   • Pipeline            : Mandatory FFmpeg PCM -> 7-Stem -> Sync -> Band-Tagged Highlights")
     if not AUDIO_ENGINE_SECRET:
         print("   ⚠️ Warning            : AUDIO_ENGINE_SECRET is NOT set — API trigger endpoints are unprotected")
@@ -1735,27 +1887,33 @@ def start_engine():
                 "essentia": HAS_ESSENTIA,
                 "stem_format": STEM_AUDIO_FORMAT,
                 "auth_enabled": bool(AUDIO_ENGINE_SECRET),
+                "storage": "s3" if s3_client else "supabase",
+                "poll_idle_max_sec": POLL_IDLE_MAX_SEC,
             }
 
         @app.post("/api/process-session", dependencies=[Depends(verify_engine_secret)])
         def trigger_session(payload: TriggerPayload, bg: BackgroundTasks):
             def _run():
+                _mark_job_activity()
                 with PROCESSING_LOCK:
                     if claim_session_for_analysis(payload.id):
                         res = supabase.table("practice_sessions").select("*").eq("id", payload.id).maybe_single().execute()
                         if res.data:
                             process_practice_session(res.data)
+                            _mark_job_activity()
             bg.add_task(_run)
             return {"queued": True, "session_id": payload.id}
 
         @app.post("/api/process-song", dependencies=[Depends(verify_engine_secret)])
         def trigger_song(payload: TriggerPayload, bg: BackgroundTasks):
             def _run():
+                _mark_job_activity()
                 with PROCESSING_LOCK:
                     if claim_song_for_separation(payload.id):
                         res = supabase.table("songs").select("*").eq("id", payload.id).maybe_single().execute()
                         if res.data:
                             process_song_separation(res.data)
+                            _mark_job_activity()
             bg.add_task(_run)
             return {"queued": True, "song_id": payload.id}
 

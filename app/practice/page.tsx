@@ -29,6 +29,7 @@ import {
 } from 'lucide-react';
 import { supabase } from '@/lib/supabaseClient';
 import { useUserRole } from '@/lib/useUserRole';
+import { uploadMediaFile } from '@/lib/mediaStorage';
 
 const MODE_OPTIONS: { key: 'audio' | 'video' | 'upload'; label: string }[] = [
   { key: 'audio', label: 'บันทึกเสียง' },
@@ -479,22 +480,14 @@ function PracticeContent() {
 
       setUploadProgressText('กำลังอัปโหลดไฟล์บันทึกการซ้อม...');
 
-      const { error: uploadError } = await supabase.storage
-        .from('practice-recordings')
-        .upload(storagePath, mediaBlob, {
-          contentType:
-            mediaBlob.type ||
-            (mediaType === 'video' ? `video/${fileExtension}` : `audio/${fileExtension}`),
-          upsert: true,
-        });
-
-      if (uploadError) {
-        throw new Error(`[ข้อผิดพลาดพื้นที่จัดเก็บ] ${uploadError.message}`);
-      }
-
-      const {
-        data: { publicUrl },
-      } = supabase.storage.from('practice-recordings').getPublicUrl(storagePath);
+      const publicUrl = await uploadMediaFile({
+        bucket: 'practice-recordings',
+        path: storagePath,
+        file: mediaBlob,
+        contentType:
+          mediaBlob.type ||
+          (mediaType === 'video' ? `video/${fileExtension}` : `audio/${fileExtension}`),
+      });
 
       setUploadProgressText('กำลังบันทึกข้อมูลและส่งเข้าคิววิเคราะห์...');
 

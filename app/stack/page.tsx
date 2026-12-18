@@ -49,6 +49,7 @@ import {
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
 import { SessionTelemetry, triggerSessionAnalysis } from '@/lib/api';
+import { deleteMediaFiles } from '@/lib/mediaStorage';
 
 interface HighlightDetailTelemetry {
   timestamp_str?: string;
@@ -1154,15 +1155,10 @@ function PracticeStackContent() {
 
     try {
       if (deletingSession.media_url) {
-        try {
-          const urlParts = deletingSession.media_url.split('/practice-recordings/');
-          if (urlParts.length > 1) {
-            const storagePath = decodeURIComponent(urlParts[1]);
-            await supabase.storage.from('practice-recordings').remove([storagePath]);
-          }
-        } catch {
-          // ข้ามข้อผิดพลาดพื้นที่จัดเก็บ
-        }
+        await deleteMediaFiles({
+          supabaseBucket: 'practice-recordings',
+          urls: [deletingSession.media_url],
+        });
       }
 
       await supabase.from('smart_highlights').delete().eq('session_id', deletingSession.id);

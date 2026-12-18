@@ -31,6 +31,7 @@ import {
 } from 'lucide-react';
 import { useUserRole } from '@/lib/useUserRole';
 import { supabase } from '@/lib/supabaseClient';
+import { uploadMediaFile, deleteMediaFiles } from '@/lib/mediaStorage';
 
 interface SeparatedTracks {
   '1_original'?: string;
@@ -406,20 +407,12 @@ export default function SongsPage() {
         const fileExt = audioFile.name.split('.').pop() || 'mp3';
         const filePath = `references/${bandId || 'common'}/${Date.now()}_song.${fileExt}`;
 
-        const { error: uploadError } = await supabase.storage
-          .from('song-references')
-          .upload(filePath, audioFile, {
-            contentType: audioFile.type || 'audio/mpeg',
-            upsert: true,
-          });
-
-        if (uploadError) throw new Error(`[ข้อผิดพลาดพื้นที่จัดเก็บ] ${uploadError.message}`);
-
-        const {
-          data: { publicUrl },
-        } = supabase.storage.from('song-references').getPublicUrl(filePath);
-
-        uploadedAudioUrl = publicUrl;
+        uploadedAudioUrl = await uploadMediaFile({
+          bucket: 'song-references',
+          path: filePath,
+          file: audioFile,
+          contentType: audioFile.type || 'audio/mpeg',
+        });
         originalName = audioFile.name;
       }
 
@@ -634,36 +627,19 @@ export default function SongsPage() {
         data: { user },
       } = await supabase.auth.getUser();
 
-      if (deletingSong.reference_audio_url) {
-        try {
-          const urlParts = deletingSong.reference_audio_url.split('/song-references/');
-          if (urlParts.length > 1) {
-            const originalPath = decodeURIComponent(urlParts[1]);
-            await supabase.storage.from('song-references').remove([originalPath]);
-          }
-        } catch (storageErr) {
-          console.warn('ลบไฟล์ต้นฉบับไม่สำเร็จ:', storageErr);
-        }
-      }
-
       try {
-        const directPaths = new Set<string>();
         const stemMap = deletingSong.stems || deletingSong.separated_tracks;
-        if (stemMap) {
-          for (const rawUrl of Object.values(stemMap)) {
-            if (typeof rawUrl === 'string' && rawUrl.includes('/song-references/')) {
-              const parts = rawUrl.split('/song-references/');
-              if (parts.length > 1) {
-                directPaths.add(decodeURIComponent(parts[1].split('?')[0]));
-              }
-            }
-          }
-        }
-        directPaths.add(`feature-cache/${deletingSong.id}.npz`);
+        const allUrls: Array<string | null | undefined> = [
+          deletingSong.reference_audio_url,
+          ...(stemMap ? Object.values(stemMap) : []),
+        ];
 
-        if (directPaths.size > 0) {
-          await supabase.storage.from('song-references').remove(Array.from(directPaths));
-        }
+        await deleteMediaFiles({
+          supabaseBucket: 'song-references',
+          urls: allUrls,
+          extraS3Keys: [`song-references/feature-cache/${deletingSong.id}.npz`],
+          extraSupabasePaths: [`feature-cache/${deletingSong.id}.npz`],
+        });
 
         let safeTitle = (deletingSong.title || 'song')
           .replace(/[^a-zA-Z0-9_\-]/g, '_')
